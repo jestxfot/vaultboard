@@ -10,6 +10,7 @@
 //   Пока объект строится, на его месте виден цветной прямоугольник — дыр не бывает;
 // - правки применяются точечно: меняется только тронутый объект и прицепленные к нему линии.
 import { Application, CanvasTextMetrics, Container, Graphics, HTMLText, Rectangle, RenderTexture, Sprite, Text, Texture, Ticker, TilingSprite } from 'pixi.js';
+import { frameTransform, viewport } from './viewport.ts';
 import RBush from 'rbush';
 import type { Background, BoardDoc, BoxItem, DocItem, ImageItem, Item, LineItem, LinkItem } from '../model/types.ts';
 import { layerFlags, layerOf } from '../model/layers.ts';
@@ -153,6 +154,8 @@ export interface ViewStats {
   near: number;
   labels: number;
   queued: number;
+  /** Кадры со сдвигом холста без WebGL. */
+  shiftedFrames: number;
   /** Кадров из снимка доски и снимков (с начала работы) — видно, работает ли снимок при движении камеры. */
   sceneFrames: number;
   sceneCaptures: number;
@@ -242,6 +245,11 @@ export class BoardView {
   private overlayDirty = true;
   private editingId: string | null = null;
   private raf = 0;
+  private viewport = viewport(0, 0, 1, 0);
+  private painted: Camera | null = null;
+  private paintDirty = true;
+  private shiftedFrames = 0;
+  private readonly clip = document.createElement('div');
   private settleTimer = 0;
   /**
    * Снимок доски для движения камеры. Пока камеру двигают, а на доске ничего не меняется, доска не рисуется заново
@@ -277,7 +285,7 @@ export class BoardView {
 
   private async init(): Promise<void> {
     await this.app.init({
-      resizeTo: this.host,
+      width: 1, height: 1,
       autoStart: false,
       antialias: true,
       autoDensity: true,
@@ -297,7 +305,10 @@ export class BoardView {
       ticker.autoStart = false;
       ticker.stop();
     }
-    this.host.appendChild(this.app.canvas);
+    this.clip.style.cssText = 'position:absolute;inset:0;overflow:clip;pointer-events:none';
+    this.app.canvas.style.transformOrigin = '0 0';
+    this.clip.appendChild(this.app.canvas);
+    this.host.appendChild(this.clip);
 
     let maxTexture = 4096;
     try {
@@ -317,11 +328,18 @@ export class BoardView {
     this.sceneSprite.visible = false;
     this.app.stage.addChild(this.grid, this.gridLines, this.world, this.sceneSprite, this.markerOverlay, this.overlay);
 
-    this.resizeObserver = new ResizeObserver(() => {
-      this.app.resize();
+    const resize = () => {
+      const w = this.host.clientWidth, h = this.host.clientHeight;
+      if (w === this.viewport.w && h === this.viewport.h) return;
+      this.viewport = viewport(w, h, this.app.renderer.resolution, this.maxTexture);
+      const { px, py } = this.viewport;
+      this.app.renderer.resize(w + 2 * px, h + 2 * py);
+      this.app.stage.position.set(px, py);
       this.camDirty = true;
       this.requestFrame();
-    });
+    };
+    resize();
+    this.resizeObserver = new ResizeObserver(resize);
     this.resizeObserver.observe(this.host);
   }
 
@@ -340,7 +358,7 @@ export class BoardView {
   }
 
   get screen(): { w: number; h: number } {
-    return { w: this.app.screen.width, h: this.app.screen.height };
+    return this.viewport;
   }
 
   /** Время работы последнего кадра на процессоре, мс. */
@@ -355,6 +373,7 @@ export class BoardView {
       near: this.nearCount,
       labels: this.labelCount,
       queued: this.nearQueue.size + this.labelQueue.size + this.miscQueue.size,
+      shiftedFrames: this.shiftedFrames,
       sceneFrames: this.sceneFrames,
       sceneCaptures: this.sceneCaptures,
     };
@@ -895,7 +914,7 @@ export class BoardView {
   private drawGridLines(): void {
     const g = this.gridLines;
     g.clear();
-    const { w, h } = this.screen;
+    const { w, h, px: mx, py: my } = this.viewport;
     const { x, y, zoom } = this.cam;
     const base = 20;
     const k = Math.ceil(Math.log(8 / (base * zoom)) / Math.log(4));
@@ -904,9 +923,9 @@ export class BoardView {
       const px = world * zoom;
       const alpha = Math.min(1, Math.max(0, (px - 8) / 40)) * 0.55;
       if (alpha <= 0.01) continue;
-      const x0 = ((x % px) + px) % px, y0 = ((y % px) + px) % px;
-      for (let sx = x0; sx < w; sx += px) g.rect(Math.round(sx), 0, 1, h);
-      for (let sy = y0; sy < h; sy += px) g.rect(0, Math.round(sy), w, 1);
+      const x0 = (((x + mx) % px) + px) % px - mx, y0 = (((y + my) % px) + px) % px - my;
+      for (let sx = x0; sx < w + mx; sx += px) g.rect(Math.round(sx), -my, 1, h + 2 * my);
+      for (let sy = y0; sy < h + my; sy += px) g.rect(-mx, Math.round(sy), w + 2 * mx, 1);
       g.fill({ color: this.gridInk, alpha });
     }
   }
@@ -1002,6 +1021,7 @@ export class BoardView {
   /** Перерисовать: на доске что-то поменялось (снимок для движения камеры больше не годится). */
   requestFrame(): void {
     this.contentDirty = true;
+    this.paintDirty = true;
     this.scheduleFrame();
   }
 
@@ -1022,20 +1042,44 @@ export class BoardView {
   }
 
   private readonly frame = (t: number): void => {
-    this.raf = 0;
     const start = performance.now();
+    // Ввод уже обрабатывается в этом кадре. Не заказываем второй кадр из panBy или updateHover.
     this.driver?.(t);
     this.beforeFrame?.();
+    this.raf = 0;
     const moved = this.camDirty;
+    // Очереди отложены до остановки, пока показываем снимок.
+    const pending = !this.sceneSprite.visible && (this.nearQueue.size || this.labelQueue.size || this.miscQueue.size);
+    if (!this.paintDirty && !this.overlayDirty && !pending && !this.exportSaved) {
+      // Наведение без смены подсветки не требует даже очистки WebGL.
+      if (!moved && !this.driver) return;
+      // Композитор браузера сдвигает готовый холст вместе с сеткой. После остановки
+      // settle() всегда возвращает нативное разрешение и точную толщину линий.
+      const transform = moved && this.moving && this.painted && frameTransform(this.viewport, this.painted, this.cam);
+      if (transform) {
+        this.shiftedFrames++;
+        this.app.canvas.style.transform = transform;
+        this.camDirty = false;
+        this.onCamera?.();
+        this.perf.frameDone(performance.now() - start);
+        if (this.driver) this.scheduleFrame();
+        return;
+      }
+    }
+    // После сдвига через CSS матрицы WebGL ещё относятся к предыдущей камере.
+    if (this.painted && (this.cam.x !== this.painted.x || this.cam.y !== this.painted.y || this.cam.zoom !== this.painted.zoom)) this.camDirty = true;
+    this.paintDirty = false;
     // Камера движется, на доске ничего не поменялось — кадр из снимка (см. scene), доску не перерисовываем.
-    const cached = this.moving && this.sceneCache && !this.exportSaved && this.useScene();
+    // Для небольших досок второй полноэкранный проход дороже прямой отрисовки.
+    const cached = this.moving && this.views.size >= 100 && this.sceneCache && !this.exportSaved && this.useScene();
     if (!cached) this.showWorld();
+    const repaintOverlay = this.camDirty || this.overlayDirty;
     if (this.camDirty) {
       this.camDirty = false;
       this.applyCamera();
       if (!cached) this.updateVisible();
     }
-    if (moved || this.overlayDirty) {
+    if (repaintOverlay) {
       this.overlayDirty = false;
       this.overlay.clear();
       this.markerOverlay.clear();
@@ -1044,9 +1088,12 @@ export class BoardView {
     }
     // Отложенная работа меняет доску — пока кадры идут из снимка, она ждёт остановки камеры.
     if (!cached && this.runQueues(start + FRAME_BUDGET_MS)) this.contentDirty = true;
+    const { px, py } = this.viewport;
+    this.app.canvas.style.transform = `translate3d(${-px}px,${-py}px,0)`;
     this.app.render();
+    this.painted = { ...this.cam };
+    if (moved) this.onCamera?.();
     this.perf.frameDone(performance.now() - start);
-    this.onCamera?.();
     const queued = this.nearQueue.size || this.labelQueue.size || this.miscQueue.size;
     if ((queued && !cached) || this.driver) this.scheduleFrame();
   };
@@ -1088,8 +1135,9 @@ export class BoardView {
     // Снятая область и экран — в координатах доски.
     const sx0 = (-s.cam.x - s.mw) / s.cam.zoom, sy0 = (-s.cam.y - s.mh) / s.cam.zoom;
     const sx1 = sx0 + (w + 2 * s.mw) / s.cam.zoom, sy1 = sy0 + (h + 2 * s.mh) / s.cam.zoom;
-    const vx0 = -this.cam.x / this.cam.zoom, vy0 = -this.cam.y / this.cam.zoom;
-    return vx0 >= sx0 && vy0 >= sy0 && vx0 + w / this.cam.zoom <= sx1 && vy0 + h / this.cam.zoom <= sy1;
+    const { px, py } = this.viewport;
+    const vx0 = (-this.cam.x - px) / this.cam.zoom, vy0 = (-this.cam.y - py) / this.cam.zoom;
+    return vx0 >= sx0 && vy0 >= sy0 && vx0 + (w + 2 * px) / this.cam.zoom <= sx1 && vy0 + (h + 2 * py) / this.cam.zoom <= sy1;
   }
 
   /**
@@ -1102,7 +1150,7 @@ export class BoardView {
     // Запас поменьше, если экран большой, а видеокарта не берёт таких больших текстур.
     const fit = Math.min((this.maxTexture / (w * res) - 1) / 2, (this.maxTexture / (h * res) - 1) / 2);
     const margin = Math.min(SCENE_MARGIN, fit);
-    if (margin < 0.1 || w < 1 || h < 1) return false;
+    if (margin < 0.13 || w < 1 || h < 1) return false;
     const mw = Math.round(w * margin), mh = Math.round(h * margin);
     const width = w + 2 * mw, height = h + 2 * mh;
     let rt = this.scene?.rt;
@@ -1147,11 +1195,12 @@ export class BoardView {
     const base = 32;
     const level = Math.ceil(Math.log(16 / (base * zoom)) / Math.log(4));
     const step = Math.pow(4, level);
-    const { w, h } = this.screen;
-    this.grid.width = w;
-    this.grid.height = h;
+    const { w, h, px, py } = this.viewport;
+    this.grid.position.set(-px, -py);
+    this.grid.width = w + 2 * px;
+    this.grid.height = h + 2 * py;
     this.grid.tileScale.set(zoom * step);
-    this.grid.tilePosition.set(x, y);
+    this.grid.tilePosition.set(x + px, y + py);
   }
 
   private viewRect(margin: number): Rect {
@@ -1610,6 +1659,7 @@ export class BoardView {
     if (!this.exportSaved) return;
     Object.assign(this.cam, this.exportSaved);
     this.exportSaved = null;
+    this.requestFrame();
     this.cameraMoved();
   }
 
@@ -1639,6 +1689,7 @@ export class BoardView {
   private restoreAfterTile(): void {
     if (this.exportSaved) return;
     Object.assign(this.cam, this.tileSaved);
+    this.requestFrame();
     this.cameraMoved();
   }
 
@@ -1712,6 +1763,7 @@ export class BoardView {
     cancelAnimationFrame(this.raf);
     clearTimeout(this.settleTimer);
     this.resizeObserver?.disconnect();
+    this.clip.remove();
     this.app.destroy(true, { children: true });
   }
 }

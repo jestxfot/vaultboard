@@ -306,9 +306,10 @@ export class Editor {
   }
 
   /** Камера сдвинулась. */
-  cameraChanged(): void {
+  cameraChanged(commentOpen: boolean): void {
     this.text.reposition();
-    this.onUi?.();
+    // От камеры зависят лишь позиция панели выделения и окно комментария.
+    if (this.selection.size || commentOpen) this.onUi?.();
   }
 
   private changed(): void {
@@ -697,7 +698,8 @@ export class Editor {
           this.cancelLongPress();
         }
         // Камера сдвинулась — точка доски под мышью теперь другая.
-        this.pointer = { ...p, ...this.view.screenToWorld(p.sx, p.sy) } as PointerState;
+        const point = this.view.screenToWorld(p.sx, p.sy);
+        this.pointer = { ...p, wx: point.x, wy: point.y };
         break;
       }
       case 'press': {

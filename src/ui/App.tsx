@@ -1075,7 +1075,7 @@ export function App() {
     }));
     v.onCamera = () => {
       setZoom(v.cam.zoom);
-      opened?.editor.cameraChanged();
+      opened?.editor.cameraChanged(!!openThread() || !!draft());
       opened?.embeds.update();
       opened?.pins.update();
       opened?.minimap.cameraChanged();

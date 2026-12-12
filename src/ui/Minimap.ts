@@ -42,6 +42,7 @@ export class Minimap {
   private itemsTimer = 0;
   private frame = 0;
   private dragging = false;
+  private emptyAspect = 0;
   visible = true;
 
   constructor(host: HTMLElement, view: BoardView, store: BoardStore) {
@@ -194,6 +195,14 @@ export class Minimap {
   }
 
   private draw(): void {
+    // На пустой доске рамка зависит только от пропорций окна.
+    const { w, h } = this.view.screen;
+    if (!w || !h) return;
+    if (!this.store.items.length && this.emptyAspect === w / h && !this.itemsDirty) {
+      this.fit(); // координаты для щелчков всё равно должны следовать за камерой
+      return;
+    }
+    this.emptyAspect = this.store.items.length ? 0 : w / h;
     // Экран вышел за прежние границы карты или доска поменялась — пересчитать масштаб и картинку объектов.
     if (this.fit() || this.itemsDirty) {
       this.itemsDirty = false;
