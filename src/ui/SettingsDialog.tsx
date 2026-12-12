@@ -3,7 +3,8 @@
 import { createSignal, onMount, Show } from 'solid-js';
 import { LOCAL, vault } from '../io/vault.ts';
 import { FolderPicker } from './FolderPicker.tsx';
-import { chooseFolder, foreignRoot } from '../io/desktop.ts';
+import { ServerConnection } from './ServerConnection.tsx';
+import { chooseFolder, desktop, foreignRoot } from '../io/desktop.ts';
 
 export function SettingsDialog(props: { onClose: () => void; onSaved?: (s: { author?: string }) => void }) {
   const [proxy, setProxy] = createSignal('');
@@ -98,6 +99,10 @@ export function SettingsDialog(props: { onClose: () => void; onSaved?: (s: { aut
               </Show>
             </Show>
           </section>
+
+          <Show when={desktop && !foreignRoot}>
+            <ServerConnection />
+          </Show>
 
           <section class="setup-step">
             <div class="step-head small">Имя в комментариях</div>

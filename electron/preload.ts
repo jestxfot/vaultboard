@@ -21,6 +21,9 @@ contextBridge.exposeInMainWorld('vaultboardDesktop', {
   logGpuLoad(when: string): void {
     ipcRenderer.send('log-gpu-load', when);
   },
+  openServer(target: string): Promise<void> {
+    return ipcRenderer.invoke('open-server', target);
+  },
   /** Выбрать папку окном системы; отмена — null. */
   pickFolder(start?: string): Promise<string | null> {
     return ipcRenderer.invoke('pick-folder', start ?? '');

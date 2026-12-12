@@ -10,6 +10,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, session } from 'electron';
 import { execFile } from 'node:child_process';
 import { existsSync, statSync } from 'node:fs';
 import path from 'node:path';
+import { connectServer } from './remote.ts';
 import { LOG, log } from './log.ts';
 import { registerScheme, serverRunning, startServer, stopServer } from './server.ts';
 import { readState, writeState } from './state.ts';
@@ -167,6 +168,37 @@ if (!app.requestSingleInstanceLock()) {
   ipcMain.on('log-gpu-load', (_e, when: unknown) => logGpuLoad(String(when).slice(0, 60)));
   ipcMain.handle('claim-board', (e, rel: unknown) => claimBoard(e.sender, String(rel)));
   ipcMain.on('open-in-new-window', (e, rel: unknown) => void openInNewWindow(e.sender, String(rel)));
+  ipcMain.handle('open-server', async (e, target: unknown) => {
+    if (e.senderFrame !== e.sender.mainFrame || !e.sender.getURL().startsWith('vaultboard://vault/')) {
+      throw new Error('Подключение доступно из основного окна');
+    }
+    const tunnel = await connectServer(target);
+    try {
+      // У удалённой страницы нет preload и доступа к мосту локального приложения.
+      const remote = new BrowserWindow({
+        width: 1280, height: 850, icon: iconFile, autoHideMenuBar: true,
+        webPreferences: { sandbox: true, partition: tunnel.origin },
+      });
+      remote.webContents.session.setPermissionRequestHandler((_wc, _permission, reply) => reply(false));
+      remote.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
+      remote.webContents.on('will-navigate', (event, url) => {
+        if (new URL(url).origin !== tunnel.origin) event.preventDefault();
+      });
+      remote.on('closed', tunnel.stop);
+      tunnel.child.once('close', () => {
+        if (!remote.isDestroyed() && !isQuitting()) {
+          void dialog.showMessageBox(remote, { type: 'warning', message: 'Связь с ' + tunnel.target + ' потеряна. Изменения могли не сохраниться.' });
+        }
+      });
+      await remote.loadURL(tunnel.origin + '/?server=1').catch((err) => {
+        remote.destroy();
+        throw err;
+      });
+    } catch (error) {
+      tunnel.stop();
+      throw error;
+    }
+  });
   ipcMain.handle('pick-folder', async (e, start: unknown) => {
     const parent = BrowserWindow.fromWebContents(e.sender);
     const options: Electron.OpenDialogOptions = {

@@ -15,7 +15,7 @@
     "app": "npm run build && electron .",
     "dist": "npm run build && electron-builder",
     "check": "tsc --noEmit",
-    "test": "node scripts/test-format.ts && node scripts/test-store.ts",
+    "test": "node scripts/test-format.ts && node scripts/test-store.ts && node scripts/test-remote.ts",
     "release": "node scripts/release.mjs",
     "start": "node dist-server/server.mjs"
   },

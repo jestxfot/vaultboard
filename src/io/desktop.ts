@@ -8,6 +8,7 @@ export interface DesktopBridge {
   log(text: string): void;
   /** Записать в журнал, кто сейчас занимает видеокарту (Windows). */
   logGpuLoad(when: string): void;
+  openServer(target: string): Promise<void>;
   /** Выбрать папку окном системы; отмена — null. */
   pickFolder(start?: string): Promise<string | null>;
   /** Окно открывает доску. false — она уже открыта в другом окне (приложение показало то окно). */

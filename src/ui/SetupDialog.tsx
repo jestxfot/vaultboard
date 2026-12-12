@@ -3,7 +3,8 @@
 import { createSignal, For, Show } from 'solid-js';
 import { type Settings, type SetupInfo, vault } from '../io/vault.ts';
 import { FolderPicker } from './FolderPicker.tsx';
-import { chooseFolder } from '../io/desktop.ts';
+import { ServerConnection } from './ServerConnection.tsx';
+import { chooseFolder, desktop, foreignRoot } from '../io/desktop.ts';
 
 /** Имя папки и где она лежит — «FNAF» и «J:\obsidian». */
 function splitPath(p: string): { name: string; where: string } {
@@ -36,6 +37,7 @@ export function SetupDialog(props: {
   const [author, setAuthor] = createSignal(props.current?.author || props.info.defaultAuthor);
   const [proxy, setProxy] = createSignal(props.current?.proxy ?? '');
   const [more, setMore] = createSignal(false);
+  const [server, setServer] = createSignal(false);
   const [picking, setPicking] = createSignal(false);
   const [error, setError] = createSignal('');
   const [busy, setBusy] = createSignal(false);
@@ -69,9 +71,9 @@ export function SetupDialog(props: {
     <div class="quick-back setup-back">
       <div class="dialog setup" onPointerDown={(e) => e.stopPropagation()} onKeyDown={(e) => e.stopPropagation()}>
         <Show
-          when={!picking()}
+          when={!picking() && !server()}
           fallback={
-            <>
+            <Show when={!server()} fallback={<ServerConnection onBack={() => setServer(false)} />}>
               <div class="setup-title">Выбери папку</div>
               <FolderPicker
                 start={root()}
@@ -83,7 +85,7 @@ export function SetupDialog(props: {
                 }}
                 onCancel={() => setPicking(false)}
               />
-            </>
+            </Show>
           }
         >
           <header class="setup-hero">
@@ -139,6 +141,15 @@ export function SetupDialog(props: {
                 <span class="so-icon">…</span>
                 <span class="so-text"><span class="so-name">Другая папка</span><span class="so-kind">Выбрать на диске или создать новую</span></span>
               </button>
+              <Show when={desktop && !foreignRoot}>
+                <button class="setup-option" onClick={() => setServer(true)}>
+                  <span class="so-icon">⇄</span>
+                  <span class="so-text">
+                    <span class="so-name">Доски на сервере</span>
+                    <span class="so-kind">Подключиться по SSH и открыть все доски из папки сервера</span>
+                  </span>
+                </button>
+              </Show>
             </div>
           </section>
 

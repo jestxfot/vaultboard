@@ -1239,7 +1239,8 @@ export function App() {
       let shown = false;
       if (last && boards().some((b) => b.path === last)) shown = await openBoard(last);
       if (!shown && SITE && boards().length) shown = await openBoard(boards()[0].path);
-      if (!shown && !SITE && !setup()) shown = await openDraft();
+      if (!SITE && params.get('server') === '1') setCollapsed(false);
+      else if (!shown && !SITE && !setup()) shown = await openDraft();
       // Папка с досками ещё не выбрана (первая настройка) или «Черновик» открыт в другом окне — пустая доска, которая не сохраняется.
       if (!shown) {
         const hint = setup() ? 'сначала выбери папку с досками' : 'создай или открой доску слева';
