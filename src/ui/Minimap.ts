@@ -38,6 +38,8 @@ export class Minimap {
   private readonly store: BoardStore;
   /** Какую часть доски показывает карта и в каком масштабе. */
   private world = { x: 0, y: 0, scale: 1 };
+  /** Координаты запасного холста не меняются вместе с рамкой экрана. */
+  private raster = this.world;
   private itemsDirty = true;
   private itemsTimer = 0;
   private frame = 0;
@@ -143,7 +145,7 @@ export class Minimap {
   }
 
   /** Какую область показывать: вся доска вместе с экраном, с полями, в пропорциях карты. */
-  private fit(): boolean {
+  private fit(): void {
     const b = this.view.boardBounds;
     const v = this.viewport();
     const x0 = Math.min(b.w ? b.x : v.x, v.x), y0 = Math.min(b.h ? b.y : v.y, v.y);
@@ -151,9 +153,7 @@ export class Minimap {
     const ww = Math.max(1, x1 - x0), hh = Math.max(1, y1 - y0);
     const scale = Math.min((W * (1 - PAD * 2)) / ww, (H * (1 - PAD * 2)) / hh);
     const next = { x: x0 + ww / 2 - W / 2 / scale, y: y0 + hh / 2 - H / 2 / scale, scale };
-    const changed = Math.abs(next.scale - this.world.scale) > 1e-9 || Math.abs(next.x - this.world.x) > 1e-6 || Math.abs(next.y - this.world.y) > 1e-6;
     this.world = next;
-    return changed;
   }
 
   private drawItems(): void {
@@ -203,25 +203,31 @@ export class Minimap {
       return;
     }
     this.emptyAspect = this.store.items.length ? 0 : w / h;
-    // Экран вышел за прежние границы карты или доска поменялась — пересчитать масштаб и картинку объектов.
-    if (this.fit() || this.itemsDirty) {
+    this.fit();
+    // Вся доска всегда помещается в запасной холст. При движении камеры
+    // достаточно перенести готовую миниатюру, даже если изменились границы карты.
+    const ratio = this.world.scale / this.raster.scale;
+    if (this.itemsDirty || ratio < 0.67 || ratio > 1.5) {
       this.itemsDirty = false;
+      this.raster = this.world;
       this.drawItems();
     }
     const dpr = window.devicePixelRatio || 1;
     const c = this.ctx;
     c.setTransform(1, 0, 0, 1, 0, 0);
     c.clearRect(0, 0, this.canvas.width, this.canvas.height);
-    c.drawImage(this.items, 0, 0);
     c.setTransform(dpr, 0, 0, dpr, 0, 0);
     const v = this.viewport();
     const { x, y, scale } = this.world;
     const vx = (v.x - x) * scale, vy = (v.y - y) * scale, vw = v.w * scale, vh = v.h * scale;
-    // Всё вне экрана слегка притушено — так рамку видно даже на пёстрой доске.
+    const k = scale / this.raster.scale;
+    c.drawImage(this.items, (this.raster.x - x) * scale, (this.raster.y - y) * scale, W * k, H * k);
+    // Затеняем снаружи. Внутренность рамки не нужно стирать и копировать заново.
     c.fillStyle = 'rgba(40, 44, 60, .10)';
-    c.fillRect(0, 0, W, H);
-    c.clearRect(vx, vy, vw, vh);
-    c.drawImage(this.items, vx * dpr, vy * dpr, vw * dpr, vh * dpr, vx, vy, vw, vh);
+    c.beginPath();
+    c.rect(0, 0, W, H);
+    c.rect(vx, vy, vw, vh);
+    c.fill('evenodd');
     c.strokeStyle = '#4262ff';
     c.lineWidth = 1.5;
     c.strokeRect(vx, vy, vw, vh);

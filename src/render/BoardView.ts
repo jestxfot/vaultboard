@@ -10,7 +10,7 @@
 //   Пока объект строится, на его месте виден цветной прямоугольник — дыр не бывает;
 // - правки применяются точечно: меняется только тронутый объект и прицепленные к нему линии.
 import { Application, CanvasTextMetrics, Container, Graphics, HTMLText, Rectangle, RenderTexture, Sprite, Text, Texture, Ticker, TilingSprite } from 'pixi.js';
-import { frameTransform, viewport } from './viewport.ts';
+import { frameOrigin, frameTransform, viewport } from './viewport.ts';
 import RBush from 'rbush';
 import type { Background, BoardDoc, BoxItem, DocItem, ImageItem, Item, LineItem, LinkItem } from '../model/types.ts';
 import { layerFlags, layerOf } from '../model/layers.ts';
@@ -251,13 +251,8 @@ export class BoardView {
   private shiftedFrames = 0;
   private readonly clip = document.createElement('div');
   private settleTimer = 0;
-  /**
-   * Снимок доски для движения камеры. Пока камеру двигают, а на доске ничего не меняется, доска не рисуется заново
-   * каждый кадр: она один раз рисуется в текстуру на видеокарте (с запасом вокруг экрана), и кадр — это одна эта
-   * текстура, сдвинутая и растянутая под камеру. Сетка и выделение рисуются как обычно, поверх.
-   * Так видеокарте почти нечего делать за кадр — даже когда её занимает другая программа. Камера остановилась
-   * или доска поменялась — снова рисуется сама доска, в полной чёткости.
-   */
+  private releaseTimer = 0;
+  /** Дополнительная текстура для зума больших досок. При простом сдвиге хватает запаса основного холста. */
   private scene: { rt: RenderTexture; cam: Camera; mw: number; mh: number; w: number; h: number; maxZoom: number } | null = null;
   private readonly sceneSprite = new Sprite();
   /** На доске что-то поменялось после снимка — снимок не годится. */
@@ -268,8 +263,6 @@ export class BoardView {
   private maxTexture = 4096;
   private sceneFrames = 0;
   private sceneCaptures = 0;
-  /** Масштаб прошлого кадра — меняется ли он сейчас (см. useScene). */
-  private lastFrameZoom = 0;
   private resizeObserver: ResizeObserver | null = null;
 
   private constructor(host: HTMLElement, perf: PerfMonitor) {
@@ -382,6 +375,8 @@ export class BoardView {
   // ---------- загрузка и правки ----------
 
   load(doc: BoardDoc, fit = true): void {
+    this.releaseScene();
+    this.painted = null;
     this.doc = doc;
     this.syncLayers();
     this.farLines = null;
@@ -914,7 +909,8 @@ export class BoardView {
   private drawGridLines(): void {
     const g = this.gridLines;
     g.clear();
-    const { w, h, px: mx, py: my } = this.viewport;
+    const { x: mx, y: my } = this.app.stage.position;
+    const { width, height } = this.app.screen;
     const { x, y, zoom } = this.cam;
     const base = 20;
     const k = Math.ceil(Math.log(8 / (base * zoom)) / Math.log(4));
@@ -924,8 +920,8 @@ export class BoardView {
       const alpha = Math.min(1, Math.max(0, (px - 8) / 40)) * 0.55;
       if (alpha <= 0.01) continue;
       const x0 = (((x + mx) % px) + px) % px - mx, y0 = (((y + my) % px) + px) % px - my;
-      for (let sx = x0; sx < w + mx; sx += px) g.rect(Math.round(sx), -my, 1, h + 2 * my);
-      for (let sy = y0; sy < h + my; sy += px) g.rect(-mx, Math.round(sy), w + 2 * mx, 1);
+      for (let sx = x0; sx < width - mx; sx += px) g.rect(Math.round(sx), -my, 1, height);
+      for (let sy = y0; sy < height - my; sy += px) g.rect(-mx, Math.round(sy), width, 1);
       g.fill({ color: this.gridInk, alpha });
     }
   }
@@ -1009,6 +1005,7 @@ export class BoardView {
   }
 
   private cameraMoved(): void {
+    if (!this.moving) clearTimeout(this.releaseTimer);
     this.moving = true;
     this.camDirty = true;
     this.scheduleFrame();
@@ -1055,7 +1052,7 @@ export class BoardView {
       if (!moved && !this.driver) return;
       // Композитор браузера сдвигает готовый холст вместе с сеткой. После остановки
       // settle() всегда возвращает нативное разрешение и точную толщину линий.
-      const transform = moved && this.moving && this.painted && frameTransform(this.viewport, this.painted, this.cam);
+      const transform = moved && this.moving && this.painted && frameTransform(this.viewport, this.painted, this.cam, this.app.stage.position);
       if (transform) {
         this.shiftedFrames++;
         this.app.canvas.style.transform = transform;
@@ -1071,11 +1068,15 @@ export class BoardView {
     this.paintDirty = false;
     // Камера движется, на доске ничего не поменялось — кадр из снимка (см. scene), доску не перерисовываем.
     // Для небольших досок второй полноэкранный проход дороже прямой отрисовки.
-    const cached = this.moving && this.views.size >= 100 && this.sceneCache && !this.exportSaved && this.useScene();
+    const zooming = !!this.painted && this.cam.zoom !== this.painted.zoom;
+    const cached = this.moving && this.views.size >= 100 && this.sceneCache && !this.exportSaved &&
+      (zooming || this.sceneSprite.visible) && this.useScene(zooming);
     if (!cached) this.showWorld();
     const repaintOverlay = this.camDirty || this.overlayDirty;
     if (this.camDirty) {
       this.camDirty = false;
+      const origin = frameOrigin(this.viewport, this.moving && !cached ? this.painted : null, this.cam);
+      this.app.stage.position.set(origin.x, origin.y);
       this.applyCamera();
       if (!cached) this.updateVisible();
     }
@@ -1088,8 +1089,8 @@ export class BoardView {
     }
     // Отложенная работа меняет доску — пока кадры идут из снимка, она ждёт остановки камеры.
     if (!cached && this.runQueues(start + FRAME_BUDGET_MS)) this.contentDirty = true;
-    const { px, py } = this.viewport;
-    this.app.canvas.style.transform = `translate3d(${-px}px,${-py}px,0)`;
+    const { x, y } = this.app.stage.position;
+    this.app.canvas.style.transform = `translate3d(${-x}px,${-y}px,0)`;
     this.app.render();
     this.painted = { ...this.cam };
     if (moved) this.onCamera?.();
@@ -1102,9 +1103,7 @@ export class BoardView {
    * Показать кадр из снимка: снять заново, если доска поменялась или камера ушла за снимок, и поставить его под камеру.
    * false — снимок не получился (слишком большой экран для этой видеокарты): рисовать доску как обычно.
    */
-  private useScene(): boolean {
-    const zooming = this.cam.zoom !== this.lastFrameZoom;
-    this.lastFrameZoom = this.cam.zoom;
+  private useScene(zooming: boolean): boolean {
     if (this.contentDirty || !this.sceneCovers()) {
       // Масштаб меняется прямо сейчас (колесо, жест) — снимок шире и чуть мельче, с запасом на несколько щелчков
       // колеса в обе стороны, как в картах: пока крутят колесо, доска чуть мягче, после остановки — снова чёткая.
@@ -1146,7 +1145,9 @@ export class BoardView {
    */
   private captureScene(zoomOut = 1): boolean {
     const { w, h } = this.screen;
-    const res = this.app.renderer.resolution;
+    // Промежуточный снимок нужен только на время жеста. Ограничиваем его площадь на больших экранах.
+    const target = Math.sqrt(1_600_000 / (w * h)) / (1 + 2 * SCENE_MARGIN);
+    const res = Math.min(this.app.renderer.resolution, Math.max(0.75, target));
     // Запас поменьше, если экран большой, а видеокарта не берёт таких больших текстур.
     const fit = Math.min((this.maxTexture / (w * res) - 1) / 2, (this.maxTexture / (h * res) - 1) / 2);
     const margin = Math.min(SCENE_MARGIN, fit);
@@ -1154,9 +1155,9 @@ export class BoardView {
     const mw = Math.round(w * margin), mh = Math.round(h * margin);
     const width = w + 2 * mw, height = h + 2 * mh;
     let rt = this.scene?.rt;
-    if (!rt || rt.width !== width || rt.height !== height || rt.source.resolution !== res) {
+    if (!rt || this.scene?.w !== w || this.scene.h !== h || rt.source.resolution !== res) {
       rt?.destroy(true);
-      rt = RenderTexture.create({ width, height, resolution: res, antialias: true });
+      rt = RenderTexture.create({ width, height, resolution: res, antialias: false });
     }
     // Камера снимка: тот же центр экрана, масштаб меньше в zoomOut раз.
     const zoom = this.cam.zoom / zoomOut;
@@ -1173,6 +1174,14 @@ export class BoardView {
     this.sceneSprite.texture = rt;
     this.scene = { rt, cam, mw, mh, w, h, maxZoom: SCENE_ZOOM * zoomOut };
     return true;
+  }
+
+  private releaseScene(): void {
+    clearTimeout(this.releaseTimer);
+    this.sceneSprite.visible = false;
+    this.sceneSprite.texture = Texture.EMPTY;
+    this.scene?.rt.destroy(true);
+    this.scene = null;
   }
 
   /** Рисовать саму доску (а не снимок). */
@@ -1196,11 +1205,12 @@ export class BoardView {
     const level = Math.ceil(Math.log(16 / (base * zoom)) / Math.log(4));
     const step = Math.pow(4, level);
     const { w, h, px, py } = this.viewport;
-    this.grid.position.set(-px, -py);
+    const origin = this.app.stage.position;
+    this.grid.position.set(-origin.x, -origin.y);
     this.grid.width = w + 2 * px;
     this.grid.height = h + 2 * py;
     this.grid.tileScale.set(zoom * step);
-    this.grid.tilePosition.set(x + px, y + py);
+    this.grid.tilePosition.set(x + origin.x, y + origin.y);
   }
 
   private viewRect(margin: number): Rect {
@@ -1528,6 +1538,8 @@ export class BoardView {
   /** Камера остановилась: дорисовать тексты в нужном разрешении и освободить память от далёких. */
   private settle(): void {
     this.moving = false;
+    // Повторные жесты используют ту же память. После паузы освобождаем временную текстуру.
+    if (this.scene) this.releaseTimer = window.setTimeout(() => this.releaseScene(), 5000);
     // Камера остановилась — снова рисуется сама доска, в полной чёткости и с подробностями под нынешний масштаб.
     this.showWorld();
     this.camDirty = true;
@@ -1758,7 +1770,7 @@ export class BoardView {
   }
 
   destroy(): void {
-    this.scene?.rt.destroy(true);
+    this.releaseScene();
     this.images.destroy();
     cancelAnimationFrame(this.raf);
     clearTimeout(this.settleTimer);
