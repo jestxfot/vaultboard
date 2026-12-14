@@ -37,6 +37,15 @@ function shapePath(g: Graphics, shape: ShapeKind, w: number, h: number): Graphic
   }
 }
 
+/** Где на карточке заголовок и где миниатюра — растут вместе с карточкой. */
+export function boardCardLayout(w: number, h: number): { font: number; top: number; pad: number; area: { x: number; y: number; w: number; h: number } } {
+  const font = Math.round(Math.min(64, Math.max(16, Math.min(w, h) / 18)));
+  const top = Math.round(font * 2.2);
+  const pad = Math.round(Math.max(10, font * 0.6));
+  // 7 — стопка листов под карточкой (см. drawBox).
+  return { font, top, pad, area: { x: pad, y: top, w: Math.max(1, w - 7 - pad * 2), h: Math.max(1, h - 7 - top - pad) } };
+}
+
 /** Граница объекта: своя толщина (любое число) и цвет, иначе — как принято для этого вида. 0 — без границы. */
 function border(item: BoxItem, width: number, color: number): { width: number; color: number } | null {
   const w = item.borderWidth ?? width;
@@ -89,12 +98,15 @@ export function drawBox(g: Graphics, item: BoxItem): void {
       g.roundRect(0, 0, w - 7, h - 7, 10).fill(fill);
       const b = border(item, 2, edge);
       if (b) g.stroke(b);
-      // Под заголовком — точки сетки, как на пустой доске. Шаг растёт с размером, чтобы точек было немного.
-      const top = 46, step = Math.max(18, Math.min(w, h) / 12);
-      if (h - 7 - top > step) {
-        g.moveTo(12, top - 6).lineTo(w - 19, top - 6).stroke({ width: 1, color: BORDER });
-        const x0 = 12 + ((w - 31) % step) / 2; // поровну полей слева и справа
-        for (let y = top + step / 2; y < h - 7 - step / 3; y += step) for (let x = x0; x <= w - 19; x += step) g.circle(x, y, 1.6);
+      // Под заголовком — миниатюра содержимого (её кладёт BoardView), пока она грузится — точки сетки.
+      const { top, pad, area } = boardCardLayout(w, h);
+      const step = Math.max(18, Math.min(w, h) / 12);
+      g.moveTo(pad, top - pad / 2).lineTo(w - 7 - pad, top - pad / 2).stroke({ width: 1, color: BORDER });
+      if (area.h > step && area.w > step) {
+        // Точки — только там, где потом ляжет миниатюра, поровну полей со всех сторон.
+        const nx = Math.floor(area.w / step), ny = Math.floor(area.h / step);
+        const x0 = area.x + (area.w - (nx - 1) * step) / 2, y0 = area.y + (area.h - (ny - 1) * step) / 2;
+        for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) g.circle(x0 + i * step, y0 + j * step, 1.6);
         g.fill(item.color ? tint(item.color, 0.35) : 0xc8c8c4);
       }
       break;
@@ -320,7 +332,7 @@ export function labelSpec(item: BoxItem): LabelSpec | null {
     case 'file':
       return { ...base, text: basename(item.file), fontSize: 15, bold: true, align: 'left', pad: 12 };
     case 'board':
-      return { ...base, text: `▦ ${boardNameOf(item.file)}`, fontSize: 18, bold: true, align: 'left', pad: 14 };
+      return { ...base, text: `▦ ${boardNameOf(item.file)}`, fontSize: boardCardLayout(item.w, item.h).font, bold: true, align: 'left', pad: boardCardLayout(item.w, item.h).pad };
     case 'image':
       return { ...base, text: `🖼 ${basename(item.file)}`, fontSize: 15, align: 'center', vcenter: true };
     case 'link':

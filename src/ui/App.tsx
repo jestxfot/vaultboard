@@ -35,6 +35,7 @@ import { Minimap } from './Minimap.ts';
 import { searchBoardWith } from '../editor/search.ts';
 import type { Settings, SetupInfo } from '../io/vault.ts';
 import { ask } from './ask.tsx';
+import { BoardPreviews } from '../render/boardPreview.ts';
 import { desktop } from '../io/desktop.ts';
 import { EmbedLayer } from './EmbedLayer.ts';
 import { CommentsLayer } from './CommentsLayer.ts';
@@ -152,6 +153,8 @@ export function App() {
   const perf = new PerfMonitor();
   const files = new FileIndex();
   const docs = new DocCache();
+  /** Содержимое вложенных досок — для миниатюр на их карточках. */
+  const boardPreviews = new BoardPreviews();
   const markdown = createMarkdown(files);
   let opened: Opened | null = null;
   let cameraTimer = 0;
@@ -526,6 +529,8 @@ export function App() {
     // а программа, которая пишет в папку без остановки (рендер видео), иначе заставляла бы качать его каждую секунду.
     if (filesChanged) refreshFilesSoon();
     if (paths.some((p) => /\.(board|canvas)$/i.test(p))) void refreshBoards().catch(() => undefined);
+    // Вложенную доску поменяли (в другом окне, на другом устройстве) — её миниатюра на карточке обновится.
+    for (const p of paths) if (/\.board$/i.test(p)) boardPreviews.invalidate(p);
     const cur = opened?.session?.path;
     if (cur && paths.includes(cur)) await boardChangedOutside(cur);
   }
@@ -836,6 +841,8 @@ export function App() {
     const store = new BoardStore(doc);
     const cam = path ? loadCamera(path) : null;
     v.paths = new BoardPaths(path ? boardFolderOf(path) : '');
+    // Пока были в другой доске, вложенные могли поменяться — миниатюры читаются заново.
+    boardPreviews.clear();
     v.load(doc, !cam);
     if (cam) v.setCamera(cam);
     cameraPath = path;
@@ -1238,6 +1245,7 @@ export function App() {
       if (peek()) setPeek(false);
     }, true);
     v.setDocs(docs, markdown);
+    v.setBoardPreviews(boardPreviews);
     /** Гость по приглашению — откроем его доску; без приглашения (blocked) — ничего не открываем. */
     let guestBoard: string | null = null;
     let blocked = false;

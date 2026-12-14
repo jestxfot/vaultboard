@@ -12,7 +12,7 @@
 import { Application, CanvasTextMetrics, Container, Graphics, HTMLText, Rectangle, RenderTexture, Sprite, Text, Texture, Ticker, TilingSprite } from 'pixi.js';
 import { frameOrigin, frameTransform, viewport } from './viewport.ts';
 import RBush from 'rbush';
-import type { Background, BoardDoc, BoxItem, DocItem, ImageItem, Item, LineItem, LinkItem } from '../model/types.ts';
+import type { Background, BoardDoc, BoardItem, BoxItem, DocItem, ImageItem, Item, LineItem, LinkItem } from '../model/types.ts';
 import { layerFlags, layerOf } from '../model/layers.ts';
 import { resolveLook } from '../model/look.ts';
 import { hexToNum, isDark } from '../format/colors.ts';
@@ -22,7 +22,8 @@ import { BoardPaths } from '../model/paths.ts';
 import { isLine } from '../model/types.ts';
 import type { Op } from '../model/store.ts';
 import type { PerfMonitor } from '../perf/monitor.ts';
-import { dashPattern, dashPolyline, drawBox, drawLine, drawMarkers, farColor, FONT, labelSpec, type LabelSpec, makeLabel } from './draw.ts';
+import { boardCardLayout, dashPattern, dashPolyline, drawBox, drawLine, drawMarkers, farColor, FONT, labelSpec, type LabelSpec, makeLabel } from './draw.ts';
+import { type BoardPreviews, drawBoardPreview } from './boardPreview.ts';
 import { ImageCache, type Level } from './images.ts';
 import { ensureFont } from './fonts.ts';
 import { embedUrl } from '../format/embed.ts';
@@ -139,6 +140,9 @@ class ItemView {
   /** Текст документа на карточке (отформатированный markdown). */
   body: HTMLText | null = null;
   bodyRes = 0;
+  /** Миниатюра вложенной доски на её карточке и фото, которые на ней нарисованы. */
+  preview: Sprite | null = null;
+  previewFiles: string[] = [];
 
   constructor(item: Item) {
     this.item = item;
@@ -194,6 +198,9 @@ export class BoardView {
   /** Как пути в доске переводятся в пути от корня базы. Задаётся перед load(). */
   paths = new BoardPaths('');
   private docs: DocCache | null = null;
+  private boardPreviews: BoardPreviews | null = null;
+  /** Фото с миниатюр вложенных досок → карточки, которые перерисовать, когда фото загрузится. */
+  private readonly previewImageViews = new Map<string, Set<ItemView>>();
   private markdown: Markdown | null = null;
 
   private readonly host: HTMLElement;
@@ -314,6 +321,10 @@ export class BoardView {
     this.images = new ImageCache(maxTexture);
     this.images.onLoaded = (file) => {
       for (const v of this.fileViews.get(file) ?? []) if (this.visible.has(v)) this.updateDetail(v);
+      for (const v of [...(this.previewImageViews.get(file) ?? [])]) {
+        this.dropPreview(v);
+        if (this.visible.has(v)) this.updateDetail(v);
+      }
       this.requestFrame();
     };
 
@@ -546,6 +557,61 @@ export class BoardView {
     });
   }
 
+  /** Источник вложенных досок: их карточки показывают миниатюру содержимого и обновляются, когда доска поменялась. */
+  setBoardPreviews(previews: BoardPreviews): void {
+    this.boardPreviews = previews;
+    previews.onChange((path) => {
+      for (const v of this.fileViews.get(path) ?? []) {
+        this.dropPreview(v);
+        if (this.visible.has(v)) this.updateDetail(v);
+      }
+      this.requestFrame();
+    });
+  }
+
+  private dropPreview(v: ItemView): void {
+    this.dropSnapshot(v);
+    for (const f of v.previewFiles) this.previewImageViews.get(f)?.delete(v);
+    v.previewFiles = [];
+    if (!v.preview) return;
+    v.preview.destroy({ texture: true, textureSource: true });
+    v.preview = null;
+  }
+
+  /** Миниатюра вложенной доски: её содержимое, вписанное в карточку. Доска ещё не прочитана — попросить и подождать. */
+  private createBoardPreview(v: ItemView): void {
+    const item = v.item as BoardItem;
+    if (v.preview || !this.boardPreviews || !v.gfx?.visible || !this.visible.has(v)) return;
+    const path = this.paths.toVault(item.file);
+    const doc = this.boardPreviews.get(path);
+    if (doc === undefined) {
+      this.boardPreviews.request(path);
+      return;
+    }
+    if (!doc) return; // нет такой доски — остаётся сетка-заглушка
+    const { area } = boardCardLayout(item.w, item.h);
+    const { canvas, files } = drawBoardPreview(doc, path, area, {
+      bitmap: (f) => {
+        const got = this.images.best(f, 0);
+        if (!got) this.images.request(f, 0);
+        return (got?.tex.source.resource as CanvasImageSource | undefined) ?? null;
+      },
+    });
+    const s = new Sprite(Texture.from(canvas));
+    s.position.set(area.x, area.y);
+    s.width = area.w;
+    s.height = area.h;
+    v.preview = s;
+    v.previewFiles = files;
+    for (const f of files) {
+      let set = this.previewImageViews.get(f);
+      if (!set) this.previewImageViews.set(f, (set = new Set()));
+      set.add(v);
+    }
+    v.container.addChildAt(s, v.container.children.indexOf(v.gfx) + 1);
+    this.requestFrame();
+  }
+
   private dropBody(v: ItemView): void {
     this.dropSnapshot(v);
     if (!v.body) return;
@@ -555,7 +621,7 @@ export class BoardView {
 
   /** Файлы, которые показывает объект (фото, заметка, картинки карточки ссылки) — пути от корня базы. */
   private filesOf(item: Item): string[] {
-    if (item.kind === 'image' || item.kind === 'doc') return [this.paths.toVault(item.file)];
+    if (item.kind === 'image' || item.kind === 'doc' || item.kind === 'board') return [this.paths.toVault(item.file)];
     if (item.kind === 'link') return [item.image, item.favicon].filter((f): f is string => !!f).map((f) => this.paths.toVault(f));
     return [];
   }
@@ -729,7 +795,7 @@ export class BoardView {
   /** Снять маленькую картинку объекта вместе с текстом — для вида издалека. */
   private makeSnapshot(v: ItemView): void {
     if (v.snapshot || isLine(v.item) || !v.gfx?.visible || !this.visible.has(v)) return;
-    if (!v.label?.visible && !v.body?.visible && !v.linkUi?.visible) return;
+    if (!v.label?.visible && !v.body?.visible && !v.linkUi?.visible && !v.preview?.visible) return;
     const item = v.item;
     const res = Math.min(2, SNAPSHOT_PX / Math.max(item.w, item.h, 1));
     const farWas = v.far?.visible;
@@ -824,6 +890,7 @@ export class BoardView {
       this.snapshotCount--;
     }
     for (const file of this.filesOf(v.item)) this.fileViews.get(file)?.delete(v);
+    this.dropPreview(v);
     if (v.coverTex) v.coverTex.destroy(false);
     // Текстуры фото общие и живут в кэше — спрайт уничтожается без них.
     v.container.destroy({ children: true });
@@ -1287,6 +1354,7 @@ export class BoardView {
     if (v.gfx) v.gfx.visible = false;
     if (v.label) v.label.visible = false;
     if (v.body) v.body.visible = false;
+    if (v.preview) v.preview.visible = false;
     if (v.linkUi) v.linkUi.visible = false;
     if (wantNear) this.nearQueue.set(v, () => this.buildNear(v));
   }
@@ -1459,6 +1527,14 @@ export class BoardView {
     const want = v.spec.fontSize * this.cam.zoom >= MIN_TEXT_PX && v.item.id !== this.editingId;
     if (v.label) v.label.visible = want;
     else if (want) this.labelQueue.set(v, () => this.createLabel(v));
+    if (v.item.kind === 'board') {
+      // Миниатюра видна вместе с карточкой, даже когда заголовок уже не прочесть.
+      if (v.preview) v.preview.visible = !!v.gfx?.visible;
+      else if (v.gfx?.visible) this.labelQueue.set(v, () => {
+        if (want) this.createLabel(v);
+        this.createBoardPreview(v);
+      });
+    }
     if (v.item.kind === 'doc') {
       if (v.body) v.body.visible = want;
       else if (want) this.labelQueue.set(v, () => {
