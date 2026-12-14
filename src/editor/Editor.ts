@@ -15,6 +15,7 @@ import { ensureFont } from '../render/fonts.ts';
 import { isLine } from '../model/types.ts';
 import { makeFrame, makeLine, makeShape, makeSticky, makeText, newId, shapeSize, STICKY_SIZE } from '../model/factory.ts';
 import { DEFAULT_STICKY } from '../format/colors.ts';
+import { boardNameOf } from '../model/paths.ts';
 import type { BoardView } from '../render/BoardView.ts';
 import type { PerfMonitor } from '../perf/monitor.ts';
 import { type Anchor, geomBounds, lineGeometry, lineMidpoint, type Point, type Rect, resolveAnchor } from '../render/geometry.ts';
@@ -191,6 +192,10 @@ export class Editor {
   onOpenImage: ((id: string) => void) | null = null;
   /** Открыть заметку в панели документа. */
   onOpenDoc: ((path: string, mode: 'read' | 'edit') => void) | null = null;
+  /** Открыть вложенную доску: путь её файла от корня базы. */
+  onOpenBoard: ((path: string) => void) | null = null;
+  /** F2 на карточке вложенной доски — переименовать её папку. */
+  onRenameBoard: ((id: string) => void) | null = null;
   /** Создать новый документ у точки (D). */
   onCreateDoc: ((at: Point) => void) | null = null;
   /** Ctrl+K — поиск заметки по базе. */
@@ -828,6 +833,8 @@ export class Editor {
         // Щелчок по видео запускает его прямо на доске; перетаскивание по-прежнему двигает карточку.
         const item = this.store.get(g.id);
         if (!g.toggleOff && !p.shift && item?.kind === 'link' && embedUrl(item.url)) this.onPlayEmbed?.(g.id);
+        // Щелчок по вложенной доске открывает её; перетаскивание двигает карточку, Shift+щелчок и рамка — выделяют.
+        if (!g.toggleOff && !p.shift && item?.kind === 'board' && this.selection.size <= 1) this.onOpenBoard?.(this.view.paths.toVault(item.file));
         break;
       }
       case 'move':
@@ -859,6 +866,7 @@ export class Editor {
     const item = this.store.get(id);
     if (item?.kind === 'image') this.onOpenImage?.(id);
     else if (item?.kind === 'doc') this.onOpenDoc?.(this.view.paths.toVault(item.file), 'read');
+    else if (item?.kind === 'board') this.onOpenBoard?.(this.view.paths.toVault(item.file));
     else if (item?.kind === 'link') {
       if (embedUrl(item.url)) this.onPlayEmbed?.(id);
       else window.open(item.url, '_blank', 'noopener');
@@ -889,6 +897,7 @@ export class Editor {
       else window.open(item.url, '_blank', 'noopener');
     }
     else if (item?.kind === 'doc') this.onOpenDoc?.(this.view.paths.toVault(item.file), 'read');
+    else if (item?.kind === 'board') this.onOpenBoard?.(this.view.paths.toVault(item.file));
     else if (item && isLine(item)) this.editText(item.id, 'label');
     else if (hasText(item)) this.editText(item.id, 'text');
     else if (!item) this.createTextAt(w);
@@ -1015,6 +1024,7 @@ export class Editor {
     if (item.kind === 'image') return 'фото';
     if (item.kind === 'doc' || item.kind === 'file') return `📄 ${item.file.split('/').pop()!.replace(/\.md$/i, '')}`;
     if (item.kind === 'link') return short(item.title ?? item.url);
+    if (item.kind === 'board') return `▦ ${short(boardNameOf(item.file))}`;
     if (item.kind === 'frame') return short(item.title ?? 'рамка');
     if ('text' in item && item.text) return short(item.text);
     return item.kind === 'shape' ? 'фигура' : item.kind === 'sticky' ? 'стикер' : 'объект';
@@ -1098,7 +1108,7 @@ export class Editor {
       // На сайте подсвечивается только то, что открывается щелчком.
       const hit = this.spaceDown ? null : this.hitTest({ x: p.wx, y: p.wy });
       const kind = hit ? this.store.get(hit)?.kind : undefined;
-      const hover = kind === 'image' || kind === 'doc' || kind === 'link' || kind === 'frame' ? hit : null;
+      const hover = kind === 'image' || kind === 'doc' || kind === 'link' || kind === 'frame' || kind === 'board' ? hit : null;
       this.host.style.cursor = hover ? 'pointer' : 'grab';
       if (hover !== this.hover) {
         this.hover = hover;
@@ -1473,9 +1483,14 @@ export class Editor {
     this.store.transact('Цвет', () => {
       for (const id of this.selection) this.store.update(id, (item) => {
         if (item.kind === 'drawing') return color ? { ...item, strokes: item.strokes.map((st) => ({ ...st, color })) } : item;
-        const next = { ...item } as Item & { color?: string };
+        const next = { ...item } as Item & { color?: string; transparent?: true };
         if (color) next.color = color;
         else delete next.color;
+        // У рамки «без цвета» — прозрачный фон; любой цвет из палитры снова её заливает.
+        if (item.kind === 'frame') {
+          if (color) delete next.transparent;
+          else next.transparent = true;
+        }
         return next;
       });
     });
@@ -1989,6 +2004,32 @@ export class Editor {
     this.store.transact('Документ', () => this.store.insert({ id, kind: 'doc', file, x: round2(at.x - w / 2), y: round2(at.y - h / 2), w, h }));
     this.select([id]);
     return id;
+  }
+
+  /** Положить на доску карточку вложенной доски с центром в точке. */
+  placeBoard(path: string, at: Point): string {
+    const w = 320, h = 220;
+    const id = this.id();
+    const file = this.view.paths.toStored(path);
+    this.store.transact('Вложенная доска', () => this.store.insert({ id, kind: 'board', file, x: round2(at.x - w / 2), y: round2(at.y - h / 2), w, h }));
+    return id;
+  }
+
+  /**
+   * Папку `from` переименовали в `to` (пути от корня базы): карточки, которые смотрят внутрь неё
+   * (вложенные доски, их заметки и фото), переводятся на новые пути.
+   */
+  moveFolderRefs(from: string, to: string): void {
+    const paths = this.view.paths;
+    const moved = (stored: string): string | null => {
+      const p = paths.toVault(stored);
+      return p === from || p.startsWith(`${from}/`) ? paths.toStored(to + p.slice(from.length)) : null;
+    };
+    const ids = this.store.items.filter((i) => 'file' in i && typeof i.file === 'string' && moved(i.file) !== null).map((i) => i.id);
+    if (!ids.length) return;
+    this.store.transact('Переименование доски', () => {
+      for (const id of ids) this.store.update(id, (item) => ('file' in item ? { ...item, file: moved(item.file)! } : item));
+    });
   }
 
   /** Стикер, текст или карточку заменить на карточку заметки на том же месте и того же размера. */
@@ -2672,6 +2713,11 @@ export class Editor {
           else window.open(only.url, '_blank', 'noopener');
         }
         else if (only?.kind === 'doc') { handled(); this.onOpenDoc?.(this.view.paths.toVault(only.file), e.shiftKey ? 'edit' : 'read'); }
+        else if (only?.kind === 'board') {
+          handled();
+          if (code === 'F2') this.onRenameBoard?.(only.id);
+          else this.onOpenBoard?.(this.view.paths.toVault(only.file));
+        }
         else if (only && isLine(only)) { handled(); this.editText(only.id, 'label'); }
         else if (hasText(only)) { handled(); this.editText(only.id, 'text'); }
         break;

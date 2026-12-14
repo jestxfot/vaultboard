@@ -183,9 +183,12 @@ export class Minimap {
         if (!r) continue;
         const sx = (r.x - x) * scale, sy = (r.y - y) * scale;
         const sw = Math.max(1.5, r.w * scale), sh = Math.max(1.5, r.h * scale);
-        c.fillStyle = colorOf(item, this.view.look(item));
-        c.fillRect(sx, sy, sw, sh);
-        if (sw > 4 && sh > 4 && (item.kind === 'doc' || item.kind === 'card' || item.kind === 'link' || item.kind === 'frame')) {
+        const hollow = item.kind === 'frame' && !!item.transparent;
+        if (!hollow) {
+          c.fillStyle = colorOf(item, this.view.look(item));
+          c.fillRect(sx, sy, sw, sh);
+        }
+        if (hollow || (sw > 4 && sh > 4 && (item.kind === 'doc' || item.kind === 'card' || item.kind === 'link' || item.kind === 'frame' || item.kind === 'board'))) {
           c.strokeStyle = 'rgba(0,0,0,.18)';
           c.lineWidth = 0.75;
           c.strokeRect(sx + 0.5, sy + 0.5, sw - 1, sh - 1);

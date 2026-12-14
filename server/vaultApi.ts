@@ -16,7 +16,7 @@ import { LiveHub, type Role } from './live.ts';
 import { Tunnel } from './tunnel.ts';
 import type { Op } from '../src/model/store.ts';
 import { BoardFormatError, parseBoard } from '../src/format/board.ts';
-import { boardFolderOf, boardTitleOf, historyPathOf } from '../src/model/paths.ts';
+import { boardFolderOf, boardTitleOf, folderNameProblem, historyPathOf, renamedBoardPath } from '../src/model/paths.ts';
 import { unfurl } from './unfurl.ts';
 
 const MIME: Record<string, string> = {
@@ -828,6 +828,29 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
       markOwn(abs);
       await fs.rename(abs, target);
       return sendJson(res, 200, { trashed: `.trash/${path.basename(target)}` });
+    }
+
+    if (req.method === 'POST' && url.pathname === '/rename-board') {
+      // Переименовать доску-папку: папка переезжает целиком — с фото, заметками, историей и вложенными досками.
+      const board = url.searchParams.get('board') ?? '';
+      const name = (url.searchParams.get('name') ?? '').trim();
+      const problem = folderNameProblem(name);
+      if (problem) return sendJson(res, 400, { error: problem });
+      const next = renamedBoardPath(board, name);
+      if (!next) return sendJson(res, 400, { error: 'Переименовать можно только доску-папку не в корне базы' });
+      if (next === board) return sendJson(res, 200, { path: next });
+      const from = boardFolderOf(board);
+      // Ссылки-приглашения записаны с путём доски: после переезда они бы перестали открываться.
+      const shared = [...(await invites.sharedBoards())].find((b) => b === board || b.startsWith(`${from}/`));
+      if (shared) return sendJson(res, 409, { error: `Доска «${boardTitleOf(shared)}» открыта по ссылке-приглашению — сначала убери приглашения` });
+      const absFrom = toAbsolute(absRoot, from);
+      const absTo = toAbsolute(absRoot, boardFolderOf(next));
+      if (!(await fs.stat(toAbsolute(absRoot, board)).catch(() => null))?.isFile()) return sendJson(res, 404, { error: `Нет доски: ${board}` });
+      // Смена одного регистра («идеи» → «Идеи») на Windows — та же папка, её переименовать можно.
+      const sameDir = absFrom.toLowerCase() === absTo.toLowerCase();
+      if (!sameDir && (await fs.stat(absTo).catch(() => null))) return sendJson(res, 409, { error: `Папка «${name}» уже есть рядом` });
+      await fs.rename(absFrom, absTo);
+      return sendJson(res, 200, { path: next });
     }
 
     if (url.pathname === '/history') {

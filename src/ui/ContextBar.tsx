@@ -26,6 +26,8 @@ const CAPS: { cap: EndCap; label: string }[] = [
   { cap: 'diamond', label: 'ромб' },
 ];
 const INK_COLORS = ['#1a1a1a', '#5b5b5b', '#ffffff', '#e93147', '#ec7500', '#e0ac00', '#08b94e', '#00bfbc', '#4262ff', '#7852ee', '#b04fc8', '#8a5a2b'];
+/** Рамке нужен чистый белый (так она выглядит по умолчанию) — вместо светло-серого из палитры стикеров. */
+const FRAME_COLORS = STICKY_PALETTE.map((c) => (c === '#f2f2f2' ? '#ffffff' : c));
 const LINE_COLORS = ['#1a1a1a', '#5b5b5b', '#e93147', '#ec7500', '#e0ac00', '#08b94e', '#00bfbc', '#4262ff', '#7852ee'];
 
 const SHAPE_NAMES: Record<ShapeKind, string> = {
@@ -34,7 +36,7 @@ const SHAPE_NAMES: Record<ShapeKind, string> = {
 };
 
 const TEXT_KINDS = ['sticky', 'text', 'card', 'shape'];
-const BORDER_KINDS = ['sticky', 'text', 'card', 'shape', 'frame', 'doc', 'file', 'link'];
+const BORDER_KINDS = ['sticky', 'text', 'card', 'shape', 'frame', 'doc', 'file', 'link', 'board'];
 
 /** Выравнивание: панель остаётся открытой — можно выровнять, потом сразу распределить. */
 const ALIGNS: { title: string; icon: () => JSX.Element; min: number; run: (e: Editor) => void }[] = [
@@ -76,12 +78,12 @@ function NumberField(props: { value: number | undefined; placeholder: string; ti
   );
 }
 
-function Swatches(props: { colors: readonly string[]; none?: boolean; onPick: (c: string | undefined) => void }) {
+function Swatches(props: { colors: readonly string[]; none?: boolean; noneTitle?: string; onPick: (c: string | undefined) => void }) {
   return (
     <div class="ctx-palette">
       <For each={props.colors}>{(c) => <button class="swatch" style={{ background: c }} onClick={() => props.onPick(c)} />}</For>
       <Show when={props.none}>
-        <button class="swatch none" title="По умолчанию" onClick={() => props.onPick(undefined)} />
+        <button class="swatch none" title={props.noneTitle ?? 'По умолчанию'} onClick={() => props.onPick(undefined)} />
       </Show>
     </div>
   );
@@ -302,7 +304,11 @@ export function ContextBar(props: {
         </Show>
 
         <Show when={pop() === 'fill'}>
-          <Swatches colors={only('line') || only('drawing') ? LINE_COLORS : STICKY_PALETTE} none={!only('sticky')} onPick={(c) => pick(() => props.editor.setColor(c))} />
+          <Swatches
+            colors={only('line') || only('drawing') ? LINE_COLORS : only('frame') ? FRAME_COLORS : STICKY_PALETTE}
+            none={!only('sticky')}
+            noneTitle={only('frame') ? 'Прозрачный фон' : undefined}
+            onPick={(c) => pick(() => props.editor.setColor(c))} />
         </Show>
         <Show when={pop() === 'text'}>
           <Swatches colors={INK_COLORS} none onPick={(c) => pick(() => props.editor.setLook({ textColor: c }))} />

@@ -71,7 +71,11 @@ html, body, #root { margin: 0; height: 100%; overflow: hidden; background: var(-
   background: var(--panel); border: 1px solid var(--line); border-radius: 8px; padding: 6px 10px;
   box-shadow: 0 1px 4px rgba(0,0,0,.06); pointer-events: none; max-width: calc(100% - 20px);
 }
-.title { font-weight: 600; white-space: nowrap; }
+.title { font-weight: 600; white-space: nowrap; display: flex; align-items: center; gap: 4px; }
+/* Цепочка вложенных досок: щелчок по звену — вернуться в ту доску. */
+.crumb { pointer-events: auto; font: inherit; font-weight: 500; color: var(--muted); background: none; border: 0; padding: 0 2px; border-radius: 4px; cursor: pointer; }
+.crumb:hover { color: var(--accent); background: var(--accent-soft, transparent); }
+.crumb-sep { color: var(--muted); font-weight: 400; }
 .status { color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .error {
   position: absolute; top: 54px; left: 10px; background: var(--bad-soft); color: var(--bad);

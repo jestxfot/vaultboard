@@ -1340,6 +1340,8 @@ export class BoardView {
     s.width = item.w;
     s.height = item.h;
     s.tint = farColor(this.look(item));
+    // Прозрачная рамка издалека — пустое место, а не белый прямоугольник.
+    if (item.kind === 'frame' && item.transparent) s.alpha = 0;
     v.far = s;
     v.container.addChildAt(s, 0);
   }

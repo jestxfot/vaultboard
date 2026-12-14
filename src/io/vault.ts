@@ -141,6 +141,14 @@ const serverVault = {
     return body.trashed;
   },
 
+  /** Переименовать доску-папку (вместе со всем содержимым). Новый путь доски. */
+  async renameBoard(board: string, name: string): Promise<string> {
+    const res = await fetch(`/api/rename-board?board=${encodeURIComponent(board)}&name=${encodeURIComponent(name)}`, { method: 'POST' });
+    const body = (await res.json().catch(() => ({}))) as { path?: string; error?: string };
+    if (!res.ok || !body.path) throw new Error(body.error ?? 'Не удалось переименовать доску');
+    return body.path;
+  },
+
   async readHistory(boardPath: string): Promise<string> {
     const res = await fetch(`/api/history?board=${encodeURIComponent(boardPath)}`);
     return res.ok ? res.text() : '';
@@ -336,6 +344,7 @@ const siteVault: Vault = {
   writeDoc: async () => readOnly(),
   mtimeOf: async (path) => (manifest.files[path] ? 0 : null),
   trash: async () => readOnly(),
+  renameBoard: async () => readOnly(),
   readHistory: async () => '',
   appendHistory: async () => undefined,
   upload: async () => readOnly(),

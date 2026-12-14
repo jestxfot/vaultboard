@@ -63,7 +63,7 @@ const GRIDS: { grid: GridKind; name: string }[] = [
 ];
 import { DocCache, FileIndex } from '../io/files.ts';
 import { createMarkdown } from '../format/markdown.ts';
-import { BOARD_FILE, boardFolderOf, BoardPaths, boardTitleOf } from '../model/paths.ts';
+import { BOARD_FILE, boardFolderOf, boardNameOf, BoardPaths, boardTitleOf, folderNameProblem, parentBoardsOf, renamedBoardPath } from '../model/paths.ts';
 
 interface Opened {
   store: BoardStore;
@@ -192,7 +192,10 @@ export function App() {
   };
   const shownBoards = () => {
     const q = filter().trim().toLowerCase();
-    return q ? boards().filter((b) => b.path.toLowerCase().includes(q)) : boards();
+    const list = q ? boards().filter((b) => b.path.toLowerCase().includes(q)) : boards();
+    // По названию, а не по пути файла: вложенная доска («Проект/Идеи») встаёт сразу под своей родительской.
+    const title = (b: BoardEntry) => (b.kind === 'board' ? boardTitleOf(b.path) : b.path);
+    return [...list].sort((a, b) => title(a).localeCompare(title(b), 'ru'));
   };
   const [bench, setBench] = createSignal<PhaseResult[] | null>(null);
   const [benchPhase, setBenchPhase] = createSignal('');
@@ -630,6 +633,15 @@ export function App() {
       items.push({ label: 'Править', hint: 'Shift+Enter', action: () => setPanel({ path: file.file, mode: 'edit' }) });
       items.push('sep');
     }
+    const nested = single ? opened!.store.get(ui.selection[0]) : undefined;
+    if (nested?.kind === 'board') {
+      const path = vaultPath(nested.file);
+      items.push(
+        { label: 'Открыть доску', hint: 'Enter', action: () => void openNestedBoard(path) },
+        { label: 'Переименовать…', hint: 'F2', action: () => void renameNestedBoard(nested.id) },
+        'sep',
+      );
+    }
     if (single && file?.kind === 'image') {
       items.push({ label: 'Открыть в просмотре', hint: 'Enter', action: () => openViewer(ui.selection[0]) }, 'sep');
     }
@@ -808,6 +820,8 @@ export function App() {
     ed.onFiles = (files, at) => void uploadFiles(files, at);
     ed.onOpenImage = openViewer;
     ed.onOpenDoc = (path, mode) => setPanel({ path, mode });
+    ed.onOpenBoard = (path) => void openNestedBoard(path);
+    ed.onRenameBoard = (id) => void renameNestedBoard(id);
     ed.onCreateDoc = (at) => void createDoc(at);
     ed.onQuickOpen = () => setQuick(true);
     ed.onUnfurl = (id, url) => void unfurlLink(id, url);
@@ -976,6 +990,78 @@ export function App() {
     await refreshBoards();
     await openBoard(path);
   }
+
+  /**
+   * Вложенная доска: новая доска в подпапке папки текущей (вся иерархия — одна папка, переносится целиком),
+   * на текущую кладётся её карточка. Внутри новой доски можно так же класть свои — глубина не ограничена.
+   */
+  async function createNestedBoard(at: { x: number; y: number }) {
+    const dir = boardFolder();
+    if (!dir || !opened) return flash('Вложенная доска сохраняется в папку доски — сначала создай или открой доску');
+    const ed = opened.editor;
+    const taken = new Set(boards().map((b) => b.path));
+    let n = 1;
+    while (taken.has(`${dir}/Доска ${n}/${BOARD_FILE}`)) n++;
+    const name = (await ask('Название вложенной доски', `Доска ${n}`))?.trim().replace(/[\\/:*?"<>|]+/g, ' ').trim();
+    if (!name) return;
+    const path = await makeBoard(`${dir}/${name}`);
+    if (!path || opened?.editor !== ed) return;
+    await refreshBoards();
+    ed.placeBoard(path, at);
+  }
+
+  /** Щелчок по карточке вложенной доски. Список досок мог устареть (доску создали в другом окне) — перечитываем. */
+  async function openNestedBoard(path: string) {
+    if (!boards().some((b) => b.path === path)) await refreshBoards();
+    if (!SITE && !boards().some((b) => b.path === path)) return setError(`Вложенная доска не найдена: ${path} — её папку переместили или удалили`);
+    await openBoard(path);
+  }
+
+  /**
+   * Переименовать вложенную доску по её карточке: папка доски переезжает целиком (вместе с её вложенными),
+   * карточки на открытой доске переводятся на новый путь, место на доске и «последняя доска» — тоже.
+   */
+  async function renameNestedBoard(id: string) {
+    const ed = opened?.editor;
+    const item = opened?.store.get(id);
+    if (!ed || item?.kind !== 'board') return;
+    const from = vaultPath(item.file);
+    if (!renamedBoardPath(from, 'x')) return setError('Эту доску переименовать нельзя: она записана файлом, а не папкой');
+    const name = (await ask('Новое название доски', boardNameOf(from)))?.trim();
+    if (!name || name === boardNameOf(from)) return;
+    const problem = folderNameProblem(name);
+    if (problem) return setError(problem);
+    let to: string;
+    try {
+      to = await vault.renameBoard(from, name);
+    } catch (err) {
+      return setError((err as Error).message);
+    }
+    const fromDir = boardFolderOf(from), toDir = boardFolderOf(to);
+    if (opened?.editor === ed) ed.moveFolderRefs(fromDir, toDir);
+    // Запомненные места на досках внутри папки и «последняя доска» — под новыми путями.
+    const moved = (p: string) => (p.startsWith(`${fromDir}/`) ? toDir + p.slice(fromDir.length) : null);
+    try {
+      for (let i = localStorage.length - 1; i >= 0; i--) {
+        const key = localStorage.key(i);
+        const next = key?.startsWith(CAMERA_KEY) ? moved(key.slice(CAMERA_KEY.length)) : null;
+        if (!key || !next) continue;
+        localStorage.setItem(CAMERA_KEY + next, localStorage.getItem(key) ?? '');
+        localStorage.removeItem(key);
+      }
+      const last = localStorage.getItem(LAST_BOARD_KEY);
+      const lastMoved = last ? moved(last) : null;
+      if (lastMoved) localStorage.setItem(LAST_BOARD_KEY, lastMoved);
+    } catch {
+      // Нет доступа к хранилищу браузера — доска просто откроется с начала.
+    }
+    await refreshBoards();
+    await files.refresh();
+    flash(`Доска переименована: ${boardNameOf(to)}`);
+  }
+
+  /** Доски, внутри которых лежит открытая, — для цепочки в заголовке (Корень › Проект › …). */
+  const parentBoards = () => (/\.board$/i.test(current()) ? parentBoardsOf(current(), (p) => boards().some((b) => b.path === p)) : []);
 
   /** Доска «Черновик» — готовая доска, которая открывается, когда открыть больше нечего. Нет её — создаётся. */
   async function openDraft(): Promise<boolean> {
@@ -1347,6 +1433,7 @@ export function App() {
             ui={ui()!}
             onPhoto={() => filePicker.click()}
             onDoc={() => opened && void createDoc(opened.editor.viewCenter())}
+            onBoard={() => opened && void createNestedBoard(opened.editor.viewCenter())}
           />
           <ContextBar
             editor={editor()!}
@@ -1361,7 +1448,19 @@ export function App() {
           <Show when={collapsed()}>
             <button class="icon-btn topbar-btn" title="Доски" onClick={() => setPeek(!peek())}>☰</button>
           </Show>
-          <span class="title">{current() || 'Выбери доску слева'}</span>
+          <span class="title">
+            <Show when={parentBoards().length} fallback={current() || 'Выбери доску слева'}>
+              <For each={parentBoards()}>
+                {(p) => (
+                  <>
+                    <button class="crumb" title={`Вернуться: ${p}`} onClick={() => void openBoard(p)}>{boardNameOf(p)}</button>
+                    <span class="crumb-sep">›</span>
+                  </>
+                )}
+              </For>
+              <span title={current()}>{boardNameOf(current())}</span>
+            </Show>
+          </span>
           <Show when={owner() && !LOCAL && /\.board$/i.test(current())}>
             <button class="topbar-publish" title="Пригласить на эту доску по ссылке: смотреть, комментировать или править вместе вживую" onClick={() => setInviting(true)}>
               {shared().has(current()) ? 'Общая · пригласить' : 'Пригласить'}

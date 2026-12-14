@@ -3,7 +3,7 @@ import { createSignal, For, type JSX, Show } from 'solid-js';
 import type { Editor, EditorUi } from '../editor/Editor.ts';
 import type { PathKind, ShapeKind } from '../model/types.ts';
 import { STICKY_PALETTE } from '../format/colors.ts';
-import { IconComment, IconDoc, IconFrame, IconPen, IconPhoto, IconRedo, IconSelect, IconShapes, IconSticky, IconText, IconUndo } from './icons.tsx';
+import { IconBoard, IconComment, IconDoc, IconFrame, IconPen, IconPhoto, IconRedo, IconSelect, IconShapes, IconSticky, IconText, IconUndo } from './icons.tsx';
 
 type Menu = 'sticky' | 'shapes' | 'draw' | null;
 
@@ -42,7 +42,7 @@ function ToolButton(props: { title: string; active?: boolean; disabled?: boolean
   );
 }
 
-export function Toolbar(props: { editor: Editor; ui: EditorUi; onPhoto: () => void; onDoc: () => void }) {
+export function Toolbar(props: { editor: Editor; ui: EditorUi; onPhoto: () => void; onDoc: () => void; onBoard: () => void }) {
   const [menu, setMenu] = createSignal<Menu>(null);
   const toggle = (m: Menu) => setMenu((cur) => (cur === m ? null : m));
   const pick = (fn: () => void) => {
@@ -67,6 +67,9 @@ export function Toolbar(props: { editor: Editor; ui: EditorUi; onPhoto: () => vo
         </ToolButton>
         <ToolButton title="Документ — заметка .md в папке доски (D — сразу под курсором)" onClick={() => pick(props.onDoc)}>
           <IconDoc />
+        </ToolButton>
+        <ToolButton title="Вложенная доска — своя доска в папке этой; щелчок по карточке открывает её, внутри можно класть ещё доски" onClick={() => pick(props.onBoard)}>
+          <IconBoard />
         </ToolButton>
         <ToolButton
           title="Рисование: ручка P, выделитель M, ластик E. Перо планшета рисует по пустому месту сразу, мышь — с зажатым Alt"

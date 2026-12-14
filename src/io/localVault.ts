@@ -10,7 +10,7 @@ import { Directory, Encoding, type FileInfo, Filesystem } from '@capacitor/files
 import { parseBoard } from '../format/board.ts';
 import { EXT, parseMeta } from '../format/unfurlMeta.ts';
 import type { StyleDef } from '../model/types.ts';
-import { boardFolderOf, historyPathOf } from '../model/paths.ts';
+import { boardFolderOf, folderNameProblem, historyPathOf, renamedBoardPath } from '../model/paths.ts';
 import type { BoardEntry, Settings, Vault } from './vault.ts';
 
 const ROOT = Directory.Documents;
@@ -303,6 +303,26 @@ export const localVault: Vault = {
     await Filesystem.rename({ from: path, to: `.trash/${target}`, directory: ROOT, toDirectory: ROOT });
     known.delete(path);
     return `.trash/${target}`;
+  },
+
+  async renameBoard(board, name) {
+    clean(board);
+    const problem = folderNameProblem(name);
+    if (problem) throw new LocalError(problem);
+    const next = renamedBoardPath(board, name);
+    if (!next) throw new LocalError('Переименовать можно только доску-папку не в корне базы');
+    if (next === board) return next;
+    const from = boardFolderOf(board), to = boardFolderOf(next);
+    if ((await stat(board))?.type !== 'file') throw new LocalError(`Нет доски: ${board}`);
+    if (from.toLowerCase() !== to.toLowerCase() && (await stat(to))) throw new LocalError(`Папка «${name}» уже есть рядом`);
+    await Filesystem.rename({ from, to, directory: ROOT, toDirectory: ROOT });
+    // Список известных файлов — под новыми путями.
+    for (const [rel, info] of [...known]) {
+      if (!rel.startsWith(`${from}/`)) continue;
+      known.delete(rel);
+      known.set(to + rel.slice(from.length), info);
+    }
+    return next;
   },
 
   async readHistory(boardPath) {

@@ -2,6 +2,7 @@
 // карточки ссылок (заголовок, сайт, адрес), названия документов, фото и файлов.
 // Регистр и «ё/е» не важны; ничего не нашлось — пробуем тот же запрос в другой раскладке («ЬСШ» → «MCI»).
 import type { Item } from '../model/types.ts';
+import { boardNameOf } from '../model/paths.ts';
 import { switchLayout } from '../io/files.ts';
 
 export interface SearchHit {
@@ -13,7 +14,7 @@ export interface SearchHit {
 }
 
 const KIND: Record<string, string> = {
-  sticky: 'стикер', text: 'текст', shape: 'фигура', card: 'карточка', frame: 'рамка', line: 'линия',
+  sticky: 'стикер', text: 'текст', shape: 'фигура', card: 'карточка', frame: 'рамка', line: 'линия', board: 'доска',
   link: 'ссылка', doc: 'документ', image: 'фото', file: 'файл', drawing: 'рисунок',
 };
 
@@ -27,6 +28,7 @@ export function searchableText(item: Item): string {
   if (item.kind === 'line' && item.label) parts.push(item.label);
   if (item.kind === 'link') parts.push(item.title ?? '', item.site ?? '', item.url, item.description ?? '');
   if (item.kind === 'doc' || item.kind === 'image' || item.kind === 'file') parts.push(item.file.split('/').pop() ?? '');
+  if (item.kind === 'board') parts.push(boardNameOf(item.file));
   return parts.join('\n');
 }
 

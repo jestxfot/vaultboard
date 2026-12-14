@@ -49,7 +49,8 @@ export interface Box extends Common, Look {
   h: number;
 }
 
-export interface FrameItem extends Box { kind: 'frame'; title?: string }
+/** `transparent` — без заливки: видна только граница, сквозь рамку видно доску. */
+export interface FrameItem extends Box { kind: 'frame'; title?: string; transparent?: true }
 export interface StickyItem extends Box { kind: 'sticky'; text: string }
 /** Карточка с рамкой и markdown внутри доски. */
 export interface CardItem extends Box { kind: 'card'; text: string }
@@ -60,6 +61,11 @@ export interface ShapeItem extends Box { kind: 'shape'; shape: ShapeKind; text?:
 export interface DocItem extends Box { kind: 'doc'; file: string; subpath?: string }
 /** Фото или картинка — оригинальный файл на диске, никогда не пережимается. `pw`/`ph` — его размер в пикселях. */
 export interface ImageItem extends Box { kind: 'image'; file: string; pw?: number; ph?: number }
+/**
+ * Вложенная доска: карточка-вход в другую доску. `file` — путь к её .board, обычно в подпапке папки этой доски,
+ * поэтому вся иерархия переезжает вместе с верхней папкой. Щелчок открывает доску, внутри могут быть свои вложенные.
+ */
+export interface BoardItem extends Box { kind: 'board'; file: string }
 /** Любой другой файл (pdf, видео…). */
 export interface FileItem extends Box { kind: 'file'; file: string }
 /** Карточка ссылки как в Miro. Картинки (обложка, значок сайта) лежат в папке доски «ссылки/». */
@@ -89,7 +95,7 @@ export interface DrawingItem extends Box { kind: 'drawing'; vw: number; vh: numb
 
 export type BoxItem =
   | FrameItem | StickyItem | CardItem | TextItem | ShapeItem
-  | DocItem | ImageItem | FileItem | LinkItem | DrawingItem;
+  | DocItem | ImageItem | FileItem | LinkItem | DrawingItem | BoardItem;
 
 /** Конец линии: прицеплен к объекту или висит в точке доски. */
 export type Endpoint = { item: string; side?: Side } | { x: number; y: number };

@@ -6,6 +6,7 @@ import { decodePoints, type StrokePoint } from '../format/strokes.ts';
 import { DEFAULT_STICKY, hexToNum, isDark, tint } from '../format/colors.ts';
 import { type LineGeom, lineTip, samplePath } from './geometry.ts';
 import { FONT, fontFamily } from './fonts.ts';
+import { boardNameOf } from '../model/paths.ts';
 
 export { FONT };
 
@@ -46,8 +47,10 @@ export function drawBox(g: Graphics, item: BoxItem): void {
   const { w, h } = item;
   switch (item.kind) {
     case 'frame': {
-      g.rect(0, 0, w, h).fill(item.color ? tint(item.color, 0.92) : 0xffffff);
-      const b = border(item, 1, BORDER);
+      // Цвет рамки — ровно тот, что выбран в палитре. Прозрачная рамка — одна граница.
+      g.rect(0, 0, w, h);
+      if (!item.transparent) g.fill(item.color ? hexToNum(item.color) : 0xffffff);
+      const b = border(item, 1, BORDER) ?? (item.transparent ? { width: 1, color: BORDER } : null);
       if (b) g.stroke(b);
       break;
     }
@@ -78,6 +81,24 @@ export function drawBox(g: Graphics, item: BoxItem): void {
       g.roundRect(1, 1, w - 2, 34, 7).fill(0xf1f1ef);
       break;
     }
+    case 'board': {
+      // Вложенная доска — стопка листов: сразу видно, что внутри целая доска, а не одна карточка.
+      const fill = item.color ? tint(item.color, 0.85) : 0xffffff;
+      const edge = item.color ? hexToNum(item.color) : BORDER;
+      g.roundRect(7, 7, w - 7, h - 7, 10).fill(tint(item.color ?? '#d4d4d4', 0.4)).stroke({ width: 1, color: edge });
+      g.roundRect(0, 0, w - 7, h - 7, 10).fill(fill);
+      const b = border(item, 2, edge);
+      if (b) g.stroke(b);
+      // Под заголовком — точки сетки, как на пустой доске. Шаг растёт с размером, чтобы точек было немного.
+      const top = 46, step = Math.max(18, Math.min(w, h) / 12);
+      if (h - 7 - top > step) {
+        g.moveTo(12, top - 6).lineTo(w - 19, top - 6).stroke({ width: 1, color: BORDER });
+        const x0 = 12 + ((w - 31) % step) / 2; // поровну полей слева и справа
+        for (let y = top + step / 2; y < h - 7 - step / 3; y += step) for (let x = x0; x <= w - 19; x += step) g.circle(x, y, 1.6);
+        g.fill(item.color ? tint(item.color, 0.35) : 0xc8c8c4);
+      }
+      break;
+    }
     case 'image':
       g.rect(0, 0, w, h).fill(0xe9e9e6).stroke({ width: 1, color: BORDER });
       break;
@@ -101,7 +122,7 @@ export function drawBox(g: Graphics, item: BoxItem): void {
 export function farColor(item: BoxItem): number {
   switch (item.kind) {
     case 'sticky': return hexToNum(item.color ?? DEFAULT_STICKY);
-    case 'frame': return item.color ? tint(item.color, 0.92) : 0xffffff;
+    case 'frame': return item.color ? hexToNum(item.color) : 0xffffff;
     case 'shape': return item.color ? hexToNum(item.color) : 0xe4e4e0;
     case 'text': return 0xd6d6d2;
     case 'image': return 0xd9d9d5;
@@ -298,6 +319,8 @@ export function labelSpec(item: BoxItem): LabelSpec | null {
       return { ...base, text: basename(item.file).replace(/\.md$/i, ''), fontSize: 15, bold: true, align: 'left', pad: 12 };
     case 'file':
       return { ...base, text: basename(item.file), fontSize: 15, bold: true, align: 'left', pad: 12 };
+    case 'board':
+      return { ...base, text: `▦ ${boardNameOf(item.file)}`, fontSize: 18, bold: true, align: 'left', pad: 14 };
     case 'image':
       return { ...base, text: `🖼 ${basename(item.file)}`, fontSize: 15, align: 'center', vcenter: true };
     case 'link':
