@@ -175,7 +175,7 @@ export interface VaultServer {
    * Запустить: папка программы (в ней собранное приложение dist — его копирует публикация) и `listen` —
    * порт на этом компьютере, куда туннель поведёт гостей. Настольное приложение открывает порт только по этой просьбе.
    */
-  start: (opts: { projectDir: string; listen: () => Promise<number> }) => void;
+  start: (opts: { projectDir: string; listen: () => Promise<number>; build?: string }) => void;
   /** Перед выходом: дописать на диск правки общих досок и закрыть туннель для гостей. */
   shutdown: () => Promise<void>;
 }
@@ -190,6 +190,21 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
   let projectDir = process.cwd();
   /** Порт для туннеля гостей — открывается по первой просьбе (см. start). */
   let listen: () => Promise<number> = async () => 5180;
+  /** index.html собранного приложения, которое отдаёт этот сервер (у сервера разработки — нет). */
+  let buildFile: string | null = null;
+  let build: { mtime: number; id: string } | null = null;
+  /** Отпечаток сборки: пересобрали приложение (обновили сервер) — он другой. Считается заново, только если файл поменялся. */
+  async function buildId(): Promise<string | undefined> {
+    if (!buildFile) return undefined;
+    const st = await fs.stat(buildFile).catch(() => null);
+    if (!st) return undefined;
+    if (build?.mtime !== st.mtimeMs) {
+      const text = await fs.readFile(buildFile).catch(() => null);
+      if (!text) return undefined;
+      build = { mtime: st.mtimeMs, id: createHash('sha1').update(text).digest('hex').slice(0, 12) };
+    }
+    return build.id;
+  }
 
   // ---------- слежение за файлами папки с досками ----------
 
@@ -201,9 +216,12 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
   let watcher: FSWatcher | null = null;
   let watchedRoot = '';
   let changeSeq = 0;
-  /** `listed` — файл появился, исчез или переименован (а не просто переписан): список файлов у вкладок устарел. */
-  const changeLog: { seq: number; path: string; listed: boolean }[] = [];
-  const pendingChanges = new Map<string, boolean>();
+  /**
+   * `listed` — файл появился, исчез или переименован (а не просто переписан): список файлов у вкладок устарел.
+   * `by` — запись сделало окно приложения с этим номером: ему о ней не говорим (это эхо), остальным — говорим.
+   */
+  const changeLog: { seq: number; path: string; listed: boolean; by?: string }[] = [];
+  const pendingChanges = new Map<string, { listed: boolean; by?: string }>();
   let flushTimer: ReturnType<typeof setTimeout> | null = null;
   /** Свои записи: путь → когда. Событие по такому пути в ближайшие секунды — эхо, его пропускаем. */
   const ownWrites = new Map<string, number>();
@@ -242,12 +260,26 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
     if (ownWrites.size > 500) for (const [k, t] of ownWrites) if (Date.now() - t > 10_000) ownWrites.delete(k);
   }
 
+  /**
+   * Запись из окна приложения (доска, заметка, файл) — сообщить остальным окнам: на сервере работают
+   * с нескольких устройств, и правка в одном окне должна сразу появиться в другом. Зовётся после записи.
+   */
+  function announce(abs: string, req: IncomingMessage, listed = false): void {
+    const by = req.headers['x-vaultboard-client'];
+    if (!watchedRoot || typeof by !== 'string' || !by) return;
+    const p = rel(abs);
+    const prev = pendingChanges.get(p);
+    // Тот же путь уже поменял кто-то другой — пусть узнают все, и автор тоже.
+    pendingChanges.set(p, { listed: !!prev?.listed || listed, by: prev && prev.by !== by ? undefined : by });
+    if (!flushTimer) flushTimer = setTimeout(flushChanges, 150);
+  }
+
   function flushChanges(): void {
     flushTimer = null;
-    for (const [p, listed] of pendingChanges) {
-      changeLog.push({ seq: ++changeSeq, path: p, listed });
+    for (const [p, { listed, by }] of pendingChanges) {
+      changeLog.push({ seq: ++changeSeq, path: p, listed, by });
       // Общую доску поменяли снаружи (git, другая программа) — сервер перечитывает её и раздаёт участникам.
-      if (hub.isLive(p)) void hub.reloadFromDisk(p);
+      if (!by && hub.isLive(p)) void hub.reloadFromDisk(p);
     }
     pendingChanges.clear();
     if (changeLog.length > 1000) changeLog.splice(0, changeLog.length - 1000);
@@ -271,7 +303,7 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
         const own = ownWrites.get(p);
         if (own && Date.now() - own < 3000) return;
         changeCounts.set(p, (changeCounts.get(p) ?? 0) + 1);
-        pendingChanges.set(p, pendingChanges.get(p) === true || event === 'rename');
+        pendingChanges.set(p, { listed: pendingChanges.get(p)?.listed === true || event === 'rename' });
         // Редактор пишет файл в несколько приёмов — собираем события за 150 мс в одно.
         if (!flushTimer) flushTimer = setTimeout(flushChanges, 150);
       });
@@ -312,11 +344,11 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
 
   /** Что поменялось после номера `since`. Номер из будущего или слишком старый — вкладке надо перечитать всё. */
   /** `files` — среди изменений есть появившиеся, исчезнувшие или переименованные файлы: вкладке пора обновить список файлов. */
-  function changesSince(since: number): { seq: number; paths: string[]; files?: boolean; reset?: boolean } {
+  function changesSince(since: number, client = ''): { seq: number; paths: string[]; files?: boolean; reset?: boolean } {
     if (since < 0) return { seq: changeSeq, paths: [] };
     const oldest = changeLog[0]?.seq ?? changeSeq + 1;
     if (since > changeSeq || (since < oldest - 1 && changeLog.length)) return { seq: changeSeq, paths: [], reset: true };
-    const fresh = changeLog.filter((c) => c.seq > since);
+    const fresh = changeLog.filter((c) => c.seq > since && (!client || c.by !== client));
     return { seq: changeSeq, paths: [...new Set(fresh.map((c) => c.path))], files: fresh.some((c) => c.listed) };
   }
 
@@ -715,8 +747,11 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
     if (req.method === 'GET' && url.pathname === '/changes/wait') {
       // Долгий запрос: ответ — как только в папке что-то поменялось снаружи (или через 50 секунд, пусто).
       const since = Number(url.searchParams.get('since') ?? -1);
-      const now = changesSince(since);
-      if (now.paths.length || now.reset || since < 0) return sendJson(res, 200, now);
+      const client = url.searchParams.get('client') ?? '';
+      // `build` — отпечаток собранного приложения: сменился — окно само перезагрузится в новую версию.
+      const build = await buildId();
+      const now = changesSince(since, client);
+      if (now.paths.length || now.reset || since < 0) return sendJson(res, 200, { ...now, build });
       await new Promise<void>((resolve) => {
         let done = false;
         const finish = () => {
@@ -731,7 +766,7 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
         req.on('close', finish);
       });
       if (res.writableEnded || res.destroyed) return;
-      return sendJson(res, 200, changesSince(since));
+      return sendJson(res, 200, { ...changesSince(since, client), build: await buildId() });
     }
 
     if (req.method === 'GET' && url.pathname === '/boards') {
@@ -781,6 +816,7 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
       const tmp = `${abs}.tmp-${process.pid}-${Date.now()}`;
       await fs.writeFile(tmp, body, 'utf8');
       await fs.rename(tmp, abs);
+      announce(abs, req, !st);
       const done = await fs.stat(abs);
       return sendJson(res, 200, { mtime: done.mtimeMs });
     }
@@ -807,6 +843,7 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
       const tmp = `${abs}.tmp-${process.pid}-${Date.now()}`;
       await fs.writeFile(tmp, body, 'utf8');
       await fs.rename(tmp, abs);
+      announce(abs, req, !st);
       const done = await fs.stat(abs);
       return sendJson(res, 200, { mtime: done.mtimeMs });
     }
@@ -827,6 +864,7 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
       for (let i = 2; await fs.stat(target).then(() => true, () => false); i++) target = path.join(trashDir, `${stem} ${i}${ext}`);
       markOwn(abs);
       await fs.rename(abs, target);
+      announce(abs, req, true);
       return sendJson(res, 200, { trashed: `.trash/${path.basename(target)}` });
     }
 
@@ -912,6 +950,7 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
       const abs = path.join(absDir, final);
       markOwn(abs);
       await fs.rename(tmp, abs);
+      announce(abs, req, true);
       const st = await fs.stat(abs);
       hashCache.set(abs, { size: st.size, mtime: st.mtimeMs, hash: digest });
       return sendJson(res, 200, { path: `${relDir}/${final}`, deduped: false, size });
@@ -1092,6 +1131,7 @@ export function createVaultServer(fixedRoot?: string): VaultServer {
     start(opts) {
       projectDir = opts.projectDir;
       listen = opts.listen;
+      buildFile = opts.build ?? null;
     },
     async shutdown() {
       tunnel.stop();
@@ -1110,7 +1150,11 @@ export function vaultApi(fixedRoot?: string): Plugin {
       server.middlewares.use('/api', vault.api);
     },
     configurePreviewServer(server) {
-      vault.start({ projectDir: server.config.root, listen: async () => server.config.preview.port ?? 5180 });
+      vault.start({
+        projectDir: server.config.root,
+        listen: async () => server.config.preview.port ?? 5180,
+        build: path.resolve(server.config.root, server.config.build.outDir, 'index.html'),
+      });
       server.middlewares.use('/api', vault.api);
     },
   };

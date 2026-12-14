@@ -25,9 +25,10 @@ function freePort(): Promise<number> {
   });
 }
 
-export async function connectServer(value: unknown) {
+/** `port` — поднять туннель на том же локальном порту, что раньше (переподключение): адрес окна тогда не меняется. */
+export async function connectServer(value: unknown, port?: number) {
   const target = sshTarget(value);
-  const port = await freePort();
+  port ??= await freePort();
   const origin = `http://localhost:${port}`;
   const child = spawn('ssh', [
     '-N', '-T', '-o', 'BatchMode=yes', '-o', 'StrictHostKeyChecking=yes',
@@ -52,7 +53,7 @@ export async function connectServer(value: unknown) {
       if (!res) continue;
       const info = res.ok ? await res.json().catch(() => null) as { suggestions?: unknown } | null : null;
       if (!Array.isArray(info?.suggestions)) throw new Error('На порту 5180 нет ответа от vaultboard');
-      if (!closed) return { child, origin, stop, target };
+      if (!closed) return { child, origin, port, stop, target };
     }
     throw new Error(`Проверь SSH и запуск vaultboard на сервере. ${message.trim()}`);
   } catch (error) {

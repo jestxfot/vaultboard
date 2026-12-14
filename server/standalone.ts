@@ -104,7 +104,7 @@ function vaultFor(root: string): VaultServer {
   let vault = vaults.get(root);
   if (!vault) {
     vault = createVaultServer(root || process.env.VAULT_ROOT || undefined);
-    vault.start({ projectDir, listen });
+    vault.start({ projectDir, listen, build: path.join(distDir, 'index.html') });
     vaults.set(root, vault);
   }
   return vault;

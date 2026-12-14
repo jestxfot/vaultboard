@@ -172,25 +172,44 @@ if (!app.requestSingleInstanceLock()) {
     if (e.senderFrame !== e.sender.mainFrame || !e.sender.getURL().startsWith('vaultboard://vault/')) {
       throw new Error('Подключение доступно из основного окна');
     }
-    const tunnel = await connectServer(target);
+    let tunnel = await connectServer(target);
+    const origin = tunnel.origin;
     try {
       // У удалённой страницы нет preload и доступа к мосту локального приложения.
       const remote = new BrowserWindow({
         width: 1280, height: 850, icon: iconFile, autoHideMenuBar: true,
-        webPreferences: { sandbox: true, partition: tunnel.origin },
+        webPreferences: { sandbox: true, partition: origin },
       });
       remote.webContents.session.setPermissionRequestHandler((_wc, _permission, reply) => reply(false));
       remote.webContents.setWindowOpenHandler(() => ({ action: 'deny' }));
       remote.webContents.on('will-navigate', (event, url) => {
-        if (new URL(url).origin !== tunnel.origin) event.preventDefault();
+        if (new URL(url).origin !== origin) event.preventDefault();
       });
-      remote.on('closed', tunnel.stop);
-      tunnel.child.once('close', () => {
-        if (!remote.isDestroyed() && !isQuitting()) {
-          void dialog.showMessageBox(remote, { type: 'warning', message: 'Связь с ' + tunnel.target + ' потеряна. Изменения могли не сохраниться.' });
+      remote.on('closed', () => tunnel.stop());
+      // Сервер главный: его перезапускают и обновляют. Связь оборвалась — поднять туннель заново на том же порту;
+      // страница сама дождётся сервера, допишет правки и, если сервер обновился, перезагрузится в новую версию.
+      const reconnect = async () => {
+        for (let i = 0; i < 60 && !remote.isDestroyed() && !isQuitting(); i++) {
+          remote.setTitle(`Переподключение к ${tunnel.target}…`);
+          await new Promise((resolve) => setTimeout(resolve, i < 5 ? 2000 : 5000));
+          if (remote.isDestroyed() || isQuitting()) return;
+          try {
+            tunnel = await connectServer(target, tunnel.port);
+            if (remote.isDestroyed()) return tunnel.stop();
+            log(`сервер ${tunnel.target}: связь восстановлена (попытка ${i + 1})`);
+            remote.setTitle(`vaultboard — ${tunnel.target}`);
+            tunnel.child.once('close', () => void reconnect());
+            return;
+          } catch (err) {
+            log(`сервер ${tunnel.target}: переподключение не вышло: ${(err as Error).message}`);
+          }
         }
-      });
-      await remote.loadURL(tunnel.origin + '/?server=1').catch((err) => {
+        if (!remote.isDestroyed() && !isQuitting()) {
+          void dialog.showMessageBox(remote, { type: 'warning', message: 'Связь с ' + tunnel.target + ' потеряна и не восстановилась за 5 минут. Изменения могли не сохраниться.' });
+        }
+      };
+      tunnel.child.once('close', () => void reconnect());
+      await remote.loadURL(origin + '/?server=1').catch((err) => {
         remote.destroy();
         throw err;
       });

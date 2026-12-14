@@ -507,7 +507,7 @@ export function App() {
       return;
     }
     await openBoard(path);
-    flash('Доску изменили снаружи — открыта новая версия');
+    flash('Доску изменили в другом окне или программе — открыта новая версия');
   }
 
   /** Применить то, что поменялось в папке снаружи. */
@@ -530,17 +530,56 @@ export function App() {
     if (cur && paths.includes(cur)) await boardChangedOutside(cur);
   }
 
-  /** Долгий запрос за изменениями в папке: ответ приходит, как только что-то поменялось снаружи. */
+  let reloading = false;
+  /**
+   * Сервер обновили — эта страница старой версии. Дописать правки (доска, общая доска) и перезагрузиться в новую.
+   * Не получается сохранить (конфликт, нет связи) — не перезагружаемся, чтобы не потерять правки, а говорим об этом.
+   */
+  async function reloadForNewVersion() {
+    if (reloading) return;
+    reloading = true;
+    flash('Сервер обновился — сохраняю правки и загружаю новую версию…');
+    for (let i = 0; i < 60; i++) {
+      const s = opened?.session, l = opened?.live;
+      if (!s?.hasUnsaved && !l?.hasUnsaved) {
+        location.reload();
+        return;
+      }
+      if (i % 6 === 0) {
+        if (s?.hasUnsaved && save()?.kind !== 'conflict') void s.save();
+        if (l?.hasUnsaved) void l.save();
+      }
+      await new Promise((resolve) => setTimeout(resolve, 500));
+    }
+    reloading = false;
+    setNotice('Сервер обновился, но правки не сохранились — сохрани их и обнови окно (F5)');
+  }
+
+  /**
+   * Долгий запрос за изменениями в папке: ответ приходит, как только что-то поменялось снаружи или в другом окне.
+   * В ответе и отпечаток сборки сервера: сменился — сервер обновили, страница перезагружается сама.
+   */
   async function watchOutsideChanges() {
     let since = -1;
+    let build: string | undefined;
+    let lost = false;
     for (;;) {
       try {
         const r = await vault.changesWait(since);
+        if (r.build && build && r.build !== build) void reloadForNewVersion();
+        build ??= r.build;
+        if (lost) {
+          // Связь вернулась (сервер перезапустился, переподключился SSH) — дописать то, что не ушло, пока её не было.
+          lost = false;
+          const s = opened?.session;
+          if (s?.hasUnsaved && save()?.kind === 'error') void s.save();
+        }
         if (since >= 0 && (r.paths.length || r.reset)) await applyOutsideChanges(r.paths, !!r.reset, !!r.files);
         since = r.seq;
       } catch {
         // Сервер перезапускается или папка ещё не выбрана — подождать и спросить снова.
-        await new Promise((resolve) => setTimeout(resolve, 5000));
+        lost = true;
+        await new Promise((resolve) => setTimeout(resolve, 3000));
       }
     }
   }

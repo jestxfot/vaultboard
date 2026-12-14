@@ -13,6 +13,13 @@ export interface BoardEntry {
   mtime: number;
 }
 
+/**
+ * Номер этого окна. Сервер рассылает записи всем окнам (правка с другого устройства появляется сразу),
+ * кроме того, что записало: ему это эхо. randomUUID есть не везде (страница по http с адреса в сети) — тогда случайное число.
+ */
+export const CLIENT_ID = globalThis.crypto?.randomUUID?.() ?? `${Date.now().toString(36)}-${Math.random().toString(36).slice(2)}`;
+const OWN = { 'X-Vaultboard-Client': CLIENT_ID };
+
 async function request<T>(input: string, init?: RequestInit): Promise<T> {
   const res = await fetch(input, init);
   if (!res.ok) {
@@ -112,7 +119,7 @@ const serverVault = {
 
   /** Записать доску. `mtime`: время, с которым файл читали; 'new' — новая доска; 'force' — записать поверх чужих правок. */
   async writeBoard(path: string, text: string, mtime: number | 'new' | 'force'): Promise<{ ok: true; mtime: number } | { ok: false; conflict: boolean; error: string }> {
-    const res = await fetch(`/api/board?path=${encodeURIComponent(path)}&mtime=${mtime}`, { method: 'PUT', body: text });
+    const res = await fetch(`/api/board?path=${encodeURIComponent(path)}&mtime=${mtime}`, { method: 'PUT', body: text, headers: OWN });
     const body = (await res.json().catch(() => ({}))) as { mtime?: number; error?: string };
     if (res.ok) return { ok: true, mtime: body.mtime ?? 0 };
     return { ok: false, conflict: res.status === 409, error: body.error ?? `Ошибка сервера ${res.status}` };
@@ -122,7 +129,7 @@ const serverVault = {
 
   /** Записать заметку .md. `mtime` — как у доски: время чтения, 'new' или 'force'. */
   async writeDoc(path: string, text: string, mtime: number | 'new' | 'force'): Promise<{ ok: true; mtime: number } | { ok: false; conflict: boolean; error: string }> {
-    const res = await fetch(`/api/doc?path=${encodeURIComponent(path)}&mtime=${mtime}`, { method: 'PUT', body: text });
+    const res = await fetch(`/api/doc?path=${encodeURIComponent(path)}&mtime=${mtime}`, { method: 'PUT', body: text, headers: OWN });
     const body = (await res.json().catch(() => ({}))) as { mtime?: number; error?: string };
     if (res.ok) return { ok: true, mtime: body.mtime ?? 0 };
     return { ok: false, conflict: res.status === 409, error: body.error ?? `Ошибка сервера ${res.status}` };
@@ -135,7 +142,7 @@ const serverVault = {
 
   /** Убрать файл в корзину базы `.trash` (как Obsidian). */
   async trash(path: string): Promise<string> {
-    const res = await fetch(`/api/trash?path=${encodeURIComponent(path)}`, { method: 'POST' });
+    const res = await fetch(`/api/trash?path=${encodeURIComponent(path)}`, { method: 'POST', headers: OWN });
     const body = (await res.json().catch(() => ({}))) as { trashed?: string; error?: string };
     if (!res.ok || !body.trashed) throw new Error(body.error ?? 'Не удалось удалить файл');
     return body.trashed;
@@ -161,7 +168,7 @@ const serverVault = {
 
   /** Положить файл в папку доски байт в байт. Если такой уже есть — вернётся путь к нему. */
   async upload(board: string, name: string, data: Blob): Promise<{ path: string; deduped: boolean; size: number }> {
-    const res = await fetch(`/api/upload?board=${encodeURIComponent(board)}&name=${encodeURIComponent(name)}`, { method: 'POST', body: data });
+    const res = await fetch(`/api/upload?board=${encodeURIComponent(board)}&name=${encodeURIComponent(name)}`, { method: 'POST', body: data, headers: OWN });
     const body = (await res.json().catch(() => ({}))) as { path?: string; deduped?: boolean; size?: number; error?: string };
     if (!res.ok || !body.path) throw new Error(body.error ?? `Не удалось загрузить ${name}`);
     return { path: body.path, deduped: !!body.deduped, size: body.size ?? data.size };
@@ -206,7 +213,8 @@ const serverVault = {
    * `since` = −1 — только узнать текущий номер. `reset` — изменений было слишком много или сервер перезапустился:
    * перечитать всё.
    */
-  changesWait: (since: number) => request<{ seq: number; paths: string[]; files?: boolean; reset?: boolean }>(`/api/changes/wait?since=${since}`),
+  changesWait: (since: number) =>
+    request<{ seq: number; paths: string[]; files?: boolean; reset?: boolean; build?: string }>(`/api/changes/wait?since=${since}&client=${encodeURIComponent(CLIENT_ID)}`),
 
   /** Первая настройка: выбрана ли папка с досками и что предложить. */
   setup: () => request<SetupInfo>('/api/setup'),
